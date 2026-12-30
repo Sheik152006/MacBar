@@ -1,10 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace MacBar
 {
-    class AudioDevice { public string Id, Name; public bool Default; }
+    class AudioDevice { public string Id, Name; public bool Default, Head; public BtDevice Bt; }
 
     /// <summary>System volume through Core Audio. Fully event driven: nothing polls.</summary>
     static partial class Audio
@@ -82,19 +83,23 @@ namespace MacBar
                 Guid ctx = (Guid)Marshal.PtrToStructure(p, typeof(Guid));
                 bool mute = Marshal.ReadInt32(p, 16) != 0;
                 float v = (float)Marshal.PtrToStructure(p + 20, typeof(float));
+                if (ctx == Self) return 0;   // our own change, already shown
                 App.Post(delegate
                 {
+                    if (mute == Muted && Math.Abs(v - Volume) < 0.004) return;   // announced again, nothing new
+                    // Bluetooth devices answer up to a second later, step by step, with their own nearest level. That is an echo, not somebody turning the volume.
+                    if (blue && Environment.TickCount - setAt < 1500) { echo.Stop(); echo.Start(); return; }
                     Volume = v; Muted = mute;
-                    Raise(ctx != Self);
+                    Raise(true);
                 });
                 return 0;
             }
-            public int OnDeviceStateChanged(string id, int s) { MicChanged(); Outs(); return 0; }
+            public int OnDeviceStateChanged(string id, int s) { MicChanged(); Outs(); App.Post(delegate { if (vol == null) { tries = 0; Attach(); Raise(false); } }); return 0; }
             public int OnDeviceAdded(string id) { MicChanged(); Outs(); return 0; }
             public int OnDeviceRemoved(string id) { MicChanged(); Outs(); return 0; }
             public int OnDefaultDeviceChanged(int flow, int role, string id)
             {
-                if (flow == 0 && role == 1) { App.Post(delegate { Attach(); Raise(false); }); Outs(); }
+                if (flow == 0 && role == 1) { App.Post(delegate { tries = 0; Attach(); Raise(false); }); Outs(); }
                 return 0;
             }
             public int OnPropertyValueChanged(string id, PKEY k) { return 0; }
@@ -105,6 +110,17 @@ namespace MacBar
         static IEnumerator en;
         static IVolume vol;
         static IMeter meter;
+        static bool blue;   // the output in use is a Bluetooth device
+        static readonly System.Windows.Threading.DispatcherTimer echo = Echo();
+        /// <summary>Once a Bluetooth device has stopped answering, shows the level it settled on.</summary>
+        static System.Windows.Threading.DispatcherTimer Echo()
+        {
+            var t = new System.Windows.Threading.DispatcherTimer(); t.Interval = TimeSpan.FromMilliseconds(500);
+            t.Tick += delegate { t.Stop(); if (vol == null) return; try { ReadVolume(); Raise(false); } catch (COMException) { Lost(); } };
+            return t;
+        }
+        static void ReadVolume() { float v; vol.GetMasterVolumeLevelScalar(out v); bool m; vol.GetMute(out m); Volume = v; Muted = m; }
+        static int setAt, tries; static System.Windows.Threading.DispatcherTimer again;
 
         public static double Volume;
         public static bool Muted;
@@ -114,7 +130,9 @@ namespace MacBar
 
         /// <summary>An output was plugged in, removed or chosen.</summary>
         public static event Action OutputsChanged;
-        static void Outs() { App.Post(delegate { if (OutputsChanged != null) OutputsChanged(); }); }
+        static int outs;
+        /// <summary>One device coming or going is announced many times over; the panels are redrawn once.</summary>
+        static void Outs() { if (System.Threading.Interlocked.Exchange(ref outs, 1) == 0) System.Threading.Tasks.Task.Delay(60).ContinueWith(delegate { outs = 0; App.Post(delegate { if (OutputsChanged != null) OutputsChanged(); }); }); }
 
         static void Raise(bool external) { if (Changed != null) Changed(external); }
 
@@ -142,11 +160,19 @@ namespace MacBar
                 g = typeof(IMeter).GUID;
                 d.Activate(ref g, 23, IntPtr.Zero, out o); meter = (IMeter)o;
                 vol.RegisterControlChangeNotify(sink);
-                float v; vol.GetMasterVolumeLevelScalar(out v); Volume = v;
-                bool m; vol.GetMute(out m); Muted = m;
+                ReadVolume(); IStore s; d.OpenPropertyStore(0, out s); blue = ((Read(s, Bus) as string) ?? "").StartsWith("BTH");
             }
-            catch (Exception e) { App.Log(e); }
+            catch (Exception e)
+            {
+                // Bluetooth headphones are announced a moment before they can be used.
+                vol = null; meter = null; if (++tries > 8) { App.Log(e); return; }
+                if (again == null) { again = new System.Windows.Threading.DispatcherTimer(); again.Tick += delegate { again.Stop(); if (vol == null) { Attach(); Raise(false); } }; }
+                again.Interval = TimeSpan.FromMilliseconds(250 * tries); again.Start();
+            }
         }
+
+        /// <summary>The device went away without a word: find the one in use now.</summary>
+        static void Lost() { App.Post(delegate { tries = 0; Attach(); Raise(false); }); }
 
         public static void Set(double v)
         {
@@ -154,16 +180,18 @@ namespace MacBar
             v = Math.Max(0, Math.Min(1, v));
             try
             {
-                vol.SetMasterVolumeLevelScalar((float)v, ref Self);
-                if (Muted && v > 0) vol.SetMute(false, ref Self);
+                setAt = Environment.TickCount;
+                vol.SetMasterVolumeLevelScalar((float)v, ref Self); Volume = v;   // known at once, so quick turns of the wheel add up
+                if (Muted && v > 0) { vol.SetMute(false, ref Self); Muted = false; }
+                Raise(false);
             }
-            catch (COMException) { }   // device unplugged mid-drag; the notification re-attaches
+            catch (COMException) { Lost(); }
         }
 
         public static void ToggleMute()
         {
             if (vol == null) return;
-            try { vol.SetMute(!Muted, ref Self); } catch (COMException) { }
+            try { setAt = Environment.TickCount; vol.SetMute(!Muted, ref Self); Muted = !Muted; Raise(false); } catch (COMException) { Lost(); }
         }
 
         public static double Peak()
@@ -181,41 +209,42 @@ namespace MacBar
             }
         }
 
+        /// <summary>Every output that can play now, then paired Bluetooth devices that are not connected.</summary>
         public static List<AudioDevice> Outputs()
         {
-            List<AudioDevice> r = new List<AudioDevice>();
+            List<AudioDevice> r = new List<AudioDevice>(); List<BtDevice> bt = BtDevices();
             try
             {
-                IDevice def; string defId = "";
-                if (en.GetDefaultAudioEndpoint(0, 1, out def) == 0 && def != null) def.GetId(out defId);
+                string def = DefaultId(en);
                 ICollection c; en.EnumAudioEndpoints(0, 1, out c);
                 int n; c.GetCount(out n);
-                PKEY key = new PKEY(); key.Id = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"); key.Pid = 14;
                 for (int i = 0; i < n; i++)
                 {
-                    IDevice d; c.Item(i, out d);
-                    AudioDevice a = new AudioDevice();
-                    d.GetId(out a.Id);
-                    IStore s; d.OpenPropertyStore(0, out s);
-                    PROPVAR v; s.GetValue(ref key, out v);
-                    a.Name = v.Vt == 31 ? Marshal.PtrToStringUni(v.P) : "Audio device";
-                    PropVariantClear(ref v);
-                    a.Default = a.Id == defId;
+                    IDevice d; c.Item(i, out d); IStore s; d.OpenPropertyStore(0, out s);
+                    AudioDevice a = new AudioDevice(); d.GetId(out a.Id);
+                    a.Name = (Read(s, FullName) as string) ?? "Audio device"; a.Default = a.Id == def;
+                    object g = Read(s, Container); if (g is Guid) a.Bt = bt.FirstOrDefault(b => b.Id == (Guid)g && b.Output == a.Id);
+                    a.Head = a.Bt != null || a.Name.StartsWith("Head", StringComparison.OrdinalIgnoreCase);
+                    if (a.Bt != null) a.Name = a.Bt.Name;
                     r.Add(a);
                 }
             }
             catch (Exception e) { App.Log(e); }
+            foreach (BtDevice b in bt.Where(b => !b.Connected && b.Output != null)) { AudioDevice a = new AudioDevice(); a.Id = b.Output; a.Name = b.Name; a.Head = true; a.Bt = b; r.Add(a); }
             return r;
         }
 
         public static void SetOutput(string id)
         {
-            try
+            System.Threading.Tasks.Task.Run(delegate
             {
-                IPolicyConfig p = (IPolicyConfig)new PolicyConfigClient();
-                for (int role = 0; role < 3; role++) p.SetDefaultEndpoint(id, role);
-            }
-            catch (Exception e) { App.Log(e); }
+                try
+                {
+                    IPolicyConfig p = (IPolicyConfig)new PolicyConfigClient();
+                    for (int role = 0; role < 3; role++) p.SetDefaultEndpoint(id, role);
+                }
+                catch (Exception e) { App.Log(e); }
+            });
         }
     }
 }

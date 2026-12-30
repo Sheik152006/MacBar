@@ -49,6 +49,7 @@ Windows does not say which app uses location. Recent use is forgotten when MacBa
 ### Control Center
 <img src="assets/display.png" width="360" alt="Picture modes and calibration"> <img src="assets/tune-up.png" width="360" alt="Clean-up in PC Tune-Up">
 
+- **Sound and Bluetooth:** choose the output, connect or disconnect paired headphones and speakers, switch Bluetooth on and off.
 - **Display:** picture modes, fine tuning, calibration by eye and test patterns.
 - **Wi-Fi tools:** networks and saved passwords, two adapters at once, speed test, health check, repair, DNS and band.
 - **PC Tune-Up:** what is using the PC, clean-up, startup apps, drive health and uninstall.

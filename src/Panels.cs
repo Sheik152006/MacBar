@@ -52,24 +52,25 @@ namespace MacBar
             PrivacyRow(p);
 
             // Connectivity + modes
-            ToggleRow wifi = new ToggleRow("\uE701", "Wi-Fi", delegate { Radios.SetWifi(!Radios.WifiOn); }, delegate { App.Bar.Open("wifi", false); });
-            ToggleRow bt = new ToggleRow("\uE702", "Bluetooth", delegate { Radios.SetBluetooth(!Radios.BluetoothOn); }, delegate { Pop.Dismiss(); N.Run("ms-settings:bluetooth"); });
+            ToggleRow wifi = new ToggleRow("\uE701", "Wi-Fi", async delegate { await Radios.SetWifi(!Radios.WifiOn); }, delegate { App.Bar.Open("wifi", false); });
+            ToggleRow bt = new ToggleRow("\uE702", "Bluetooth", async delegate { await Radios.SetBluetooth(!Radios.BluetoothOn); }, delegate { App.Bar.Open("bluetooth", false); });
             ToggleRow awake = new ToggleRow("\uEC32", "Keep Awake", delegate { KeepAwake.Set(!KeepAwake.On); }, null);
             ToggleRow dark = new ToggleRow("\uE708", "Dark Mode", delegate { Cfg.WindowsDark = !Cfg.WindowsDark; }, null);
             ToggleRow timer = new ToggleRow("\uE916", "Timer", delegate { App.Bar.Open("timer", false); }, null);
             ToggleRow focus = new ToggleRow("\uE7ED", "Focus", delegate { Pop.Dismiss(); N.Run("ms-settings:quiethours"); }, null);
+            string btNow = BtSummary();
             Action sync = delegate
             {
                 wifi.Set(Radios.WifiOn, !Radios.WifiOn ? "Off" : Net.Kind == 1 ? Net.Name : "On");
-                bt.Set(Radios.BluetoothOn, !Radios.HasBluetooth ? "Not available" : Radios.BluetoothOn ? "On" : "Off");
+                bt.Set(Radios.BluetoothOn, !Radios.HasBluetooth ? Radios.Looked ? "Not available" : "" : !Radios.BluetoothOn ? "Off" : btNow);
                 awake.Set(KeepAwake.On, KeepAwake.On ? "Screen stays on" : "Off");
                 dark.Set(Cfg.WindowsDark, Cfg.WindowsDark ? "On" : "Off");
                 timer.Set(Countdown.Running, Countdown.Running ? Countdown.Text : "Off");
                 focus.Set(false, "Open settings");
             };
-            sync();
-            Radios.Changed += sync; Net.Changed += sync; KeepAwake.Changed += sync; Countdown.Changed += sync;
-            Pop.OnClose(delegate { Radios.Changed -= sync; Net.Changed -= sync; KeepAwake.Changed -= sync; Countdown.Changed -= sync; });
+            sync(); Action outs = delegate { btNow = BtSummary(); sync(); };
+            Audio.OutputsChanged += outs; Radios.Changed += sync; Net.Changed += sync; KeepAwake.Changed += sync; Countdown.Changed += sync;
+            Pop.OnClose(delegate { Audio.OutputsChanged -= outs; Radios.Changed -= sync; Net.Changed -= sync; KeepAwake.Changed -= sync; Countdown.Changed -= sync; });
             Radios.Ensure();
             Border a = U.Card(U.Col(wifi.View, bt.View, awake.View), 9), b = U.Card(U.Col(dark.View, timer.View, focus.View), 9);
             Grid g = new Grid(); g.ColumnDefinitions.Add(new ColumnDefinition()); g.ColumnDefinitions.Add(new ColumnDefinition());
@@ -114,6 +115,12 @@ namespace MacBar
             return p;
         }
 
+        static string BtSummary()
+        {
+            List<BtDevice> l = Audio.BtDevices().FindAll(d => d.Connected);
+            return l.Count == 0 ? "On" : l.Count == 1 ? l[0].Name : l.Count + " devices";
+        }
+
         static async void LoadBrightness(Slide s, FrameworkElement card)
         {
             int v = Screen.Level;   // the chosen level, when picture tuning is dimming a dark scene
@@ -144,19 +151,16 @@ namespace MacBar
             p.Children.Add(U.Split(null, Volume(), mute));
             p.Children.Add(Sub("Output"));
             StackPanel list = new StackPanel(); p.Children.Add(list);
-            Action fill = null;
-            fill = delegate
+            Action fill = delegate
             {
                 list.Children.Clear();
-                foreach (AudioDevice d in Audio.Outputs())
+                foreach (AudioDevice x in Audio.Outputs())
                 {
-                    string id = d.Id;
-                    Border dot = new Border(); dot.Width = dot.Height = 26; dot.CornerRadius = new CornerRadius(13); dot.Background = d.Default ? T.Accent : T.Track;
-                    dot.Child = U.Icon(d.Name.IndexOf("head", StringComparison.OrdinalIgnoreCase) >= 0 ? "\uE7F6" : "\uE7F5", 13, d.Default ? T.White : T.Fg);
-                    Btn b = new Btn(U.Split(dot, U.Text(d.Name, 13, T.Fg).M(9, 0, 4, 0), null), 8, delegate { Audio.SetOutput(id); fill(); });
-                    b.Height = 34; b.Padding = new Thickness(4, 0, 4, 0); b.Label = d.Name;
-                    list.Children.Add(b);
+                    AudioDevice d = x; string sub = d.Bt == null ? null : Audio.Doing(d.Bt.Id) ?? (d.Bt.Connected ? "Bluetooth" : "Bluetooth, not connected");
+                    list.Children.Add(OutRow(d.Head ? Head_ : Speaker, d.Name, sub, d.Default, d.Bt != null && !d.Bt.Connected ? "Connect " : "Play sound on ",
+                        delegate { if (d.Bt != null) BtUse(d.Bt); else Audio.SetOutput(d.Id); }, null));
                 }
+                if (list.Children.Count == 0) list.Children.Add(Wrap("No sound output found.", T.Fg2));
             };
             fill(); Audio.OutputsChanged += fill; Pop.OnClose(delegate { Audio.OutputsChanged -= fill; });
             p.Children.Add(U.Line());

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace MacBar
 {
@@ -72,7 +73,11 @@ namespace MacBar
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
         [DllImport("user32.dll")] public static extern bool RegisterShellHookWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool DeregisterShellHookWindow(IntPtr h);
-        [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool alt);
+        [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h, bool alt);
+        [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, int kind);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+        [DllImport("user32.dll")] static extern int GetDoubleClickTime();
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
         [DllImport("user32.dll")] public static extern bool LockWorkStation();
         [DllImport("user32.dll")] public static extern bool SystemParametersInfo(int a, int b, ref RECT r, int f);
@@ -185,12 +190,62 @@ namespace MacBar
             work = i.Work; return true;
         }
 
+        /// <summary>The main window behind a dialog, or the window itself.</summary>
+        public static IntPtr RootOf(IntPtr h) { IntPtr r = h == IntPtr.Zero ? h : GetAncestor(h, 3); return r == IntPtr.Zero ? h : r; }
+        /// <summary>Read from the keyboard itself: these windows never have the focus, so WPF's own answer can be old.</summary>
+        public static bool ShiftDown { get { return GetAsyncKeyState(0x10) < 0; } }
+        public static readonly int DoubleClick = Math.Max(200, Math.Min(600, GetDoubleClickTime()));
+
+        /// <summary>Opens or closes Start. Windows drops key presses while a program running as administrator is in front, so then the taskbar is asked instead.</summary>
+        public static async void StartMenu()
+        {
+            IntPtr before = GetForegroundWindow(); Keys(0x5B);
+            await Task.Delay(700);
+            if (GetForegroundWindow() == before) PostMessage(FindWindow("Shell_TrayWnd", null), 0x112, new IntPtr(0xF130), IntPtr.Zero);
+        }
+
+        /// <summary>Brings a window to the front the way the taskbar does: restored, and with its open dialog on top.</summary>
+        public static async void Front(IntPtr h)
+        {
+            IntPtr before = GetForegroundWindow(), top = GetLastActivePopup(h); if (top == IntPtr.Zero || !IsWindowVisible(top)) top = h;
+            if (IsIconic(h)) ShowWindowAsync(h, 9);
+            if (!SetForegroundWindow(top)) SwitchToThisWindow(top, true);
+            // Windows can refuse without saying so, and a program running as administrator ignores the restore request.
+            await Task.Delay(180);
+            if (IsWindow(h) && (IsIconic(h) || GetForegroundWindow() == before && RootOf(before) != RootOf(h))) SwitchToThisWindow(h, true);
+        }
+
+        /// <summary>The process behind a window. Store apps are framed by a shared Windows process, which must not be taken for the app.</summary>
+        public static uint OwnerOf(IntPtr h)
+        {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (ClassOf(h) != "ApplicationFrameWindow") return pid;
+            IntPtr app = FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); uint own = 0;
+            if (app != IntPtr.Zero) GetWindowThreadProcessId(app, out own);
+            return own == pid ? 0 : own;
+        }
+
         public static bool IsTopmost(IntPtr h) { return (GetWindowLong(h, -20) & 8) != 0; }
 
-        public static void Run(string file, string args)
+        /// <summary>Opens a program, folder or address. Off the UI thread: Windows can take seconds, for example while it scans a new program.</summary>
+        public static void Run(string file, string args, Action failed = null)
         {
-            try { ProcessStartInfo p = new ProcessStartInfo(file, args); p.UseShellExecute = true; using (Process.Start(p)) { } }
-            catch (Exception e) { App.Log(e); }
+            Task.Run(delegate
+            {
+                try
+                {
+                    ProcessStartInfo p = new ProcessStartInfo(file, args); p.UseShellExecute = true;
+                    // Many programs look for their files in the folder they are started from.
+                    if (file.Length > 2 && file[1] == ':' && File.Exists(file)) p.WorkingDirectory = Path.GetDirectoryName(file);
+                    using (Process.Start(p)) { }
+                }
+                catch (Exception e)
+                {
+                    System.ComponentModel.Win32Exception w = e as System.ComponentModel.Win32Exception;
+                    if (w != null && w.NativeErrorCode == 1223) return;   // the user said no to the permission question
+                    App.Log(e); if (failed != null) App.Post(failed);
+                }
+            });
         }
         public static void Run(string file) { Run(file, ""); }
     }

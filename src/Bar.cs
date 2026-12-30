@@ -177,6 +177,7 @@ namespace MacBar
                 case "display": f = Panels.Display; break;
                 case "tuneup": f = Panels.TunePanel; break;
                 case "sound": f = Panels.Sound; break;
+                case "bluetooth": f = Panels.BluetoothPanel; break;
                 case "privacy": f = Panels.PrivacyPanel; break;
                 case "timer": f = Panels.Timer; break;
                 case "about": f = Panels.About; a = items["menu:logo"]; right = false; break;
@@ -216,7 +217,7 @@ namespace MacBar
         {
             IntPtr t = Target; string n = appName.Text, path = targetPath; bool no = !N.IsWindow(t);
             return new[] {
-                new MI("New Window", delegate { N.Run(path); }).Disabled(no || path.Length == 0),
+                new MI("New Window", delegate { string id = Shell.AppIdOf(t); if (id.IndexOf('!') > 0) N.Run("shell:AppsFolder\\" + id); else N.Run(path); }).Disabled(no || path.Length == 0),
                 new MI("Show in File Explorer", delegate { N.Run("explorer.exe", "/select,\"" + path + "\""); }).Disabled(path.Length == 0), MI.Line,
                 new MI("Hide " + n, delegate { N.ShowWindowAsync(t, 6); }).Disabled(no),
                 new MI("Hide Others", "Win Home", Send(WIN, 0x24)).Disabled(no), MI.Line,
@@ -228,7 +229,7 @@ namespace MacBar
 
         static void Kill(IntPtr h)
         {
-            uint pid; N.GetWindowThreadProcessId(h, out pid);
+            uint pid = N.OwnerOf(h);
             try { if (pid != 0) using (Process p = Process.GetProcessById((int)pid)) p.Kill(); } catch (Exception e) { App.Log(e); }
         }
 

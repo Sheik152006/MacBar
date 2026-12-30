@@ -374,9 +374,9 @@ namespace MacBar
             p.Content = pad;
             p.SizeToContent = SizeToContent.WidthAndHeight;
             pad.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            Point a = anchor.TranslatePoint(new Point(0, 0), host); a.X += host.Left; a.Y += host.Top;
+            Point a = anchor.TranslatePoint(new Point(above ? anchor.ActualWidth / 2 : 0, 0), host); a.X += host.Left; a.Y += host.Top;
             double w = pad.DesiredSize.Width, sw = N.ScreenW;
-            double x = above ? a.X + anchor.ActualWidth / 2 - w / 2 : alignRight ? a.X + anchor.ActualWidth - w : a.X;
+            double x = above ? a.X - w / 2 : alignRight ? a.X + anchor.ActualWidth - w : a.X;
             p.Left = Math.Max(8, Math.Min(sw - w - 8, x));
             p.Top = above ? App.DockWin.BarTop - pad.DesiredSize.Height - 8 : Cfg.BarHeight + 6;
             cur = p;

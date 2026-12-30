@@ -135,7 +135,7 @@ namespace MacBar
         readonly Border pill = new Border();
         readonly Grid host = new Grid();
         readonly DispatcherTimer hover = new DispatcherTimer(), hudTimer = new DispatcherTimer(), shrink = new DispatcherTimer();
-        bool open, wantOpen;
+        bool open, wantOpen; int openedAt;
         string mode = "";
         Action refresh, detach;
         // transient message
@@ -150,10 +150,11 @@ namespace MacBar
             pill.SizeChanged += delegate { pill.CornerRadius = new CornerRadius(Math.Min(pill.ActualHeight / 2, 30)); };
             Content = pill;
 
-            hover.Tick += delegate { hover.Stop(); if (open != wantOpen) { open = wantOpen; Update(); } };
+            hover.Tick += delegate { hover.Stop(); if (open != wantOpen) { open = wantOpen; openedAt = Environment.TickCount; Update(); } };
             pill.MouseEnter += delegate { if (Cfg.IslandHover) Want(true, 170); else Want(open, 1); };
             pill.MouseLeave += delegate { Want(false, 380); };
-            pill.MouseLeftButtonUp += delegate { Want(!open, 1); };
+            // Pointing at it opens it, so the click that often follows must not close it again.
+            pill.MouseLeftButtonUp += delegate { if (!open) Want(true, 1); else if (Environment.TickCount - openedAt > 700) Want(false, 1); };
             pill.MouseWheel += delegate(object s, MouseWheelEventArgs e) { Audio.Set(Audio.Volume + (e.Delta > 0 ? 0.02 : -0.02)); Hud("volume", Audio.Glyph, T.White, null, Audio.Volume, 1200); };
             hudTimer.Tick += delegate { hudTimer.Stop(); hudKind = ""; Update(); };
 

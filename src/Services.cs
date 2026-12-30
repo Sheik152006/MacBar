@@ -439,38 +439,65 @@ namespace MacBar
     static class Radios
     {
         static List<Radio> wifi = new List<Radio>(), bt = new List<Radio>();
-        static bool loaded;
+        static bool reading; static DateTime readAt; static int changing;
         public static event Action Changed;
+        public static bool Looked;
         public static bool HasWifi { get { return wifi.Count > 0; } }
         public static bool HasBluetooth { get { return bt.Count > 0; } }
         public static bool WifiOn { get { return wifi.Any(On); } }
         public static bool BluetoothOn { get { return bt.Any(On); } }
-        static bool On(Radio r) { return r.State == RadioState.On; }
+        /// <summary>False while a radio is being switched, when the old state must not be drawn over the click.</summary>
+        public static bool Settled { get { return changing == 0; } }
+        static bool On(Radio r) { try { return r.State == RadioState.On; } catch (Exception) { return false; } }   // its driver was replaced; the next look finds the new one
+        static void Raise() { if (Changed != null) Changed(); }
+        static void OnState(Radio r, object o) { App.Post(delegate { if (Settled) Raise(); }); }
 
-        /// <summary>Loaded the first time a panel needs it, then kept current by events.</summary>
+        /// <summary>Looked up when a panel opens, because adapters and drivers come and go, then kept current by events.</summary>
         public static async void Ensure()
         {
-            if (loaded) return;
-            loaded = true;
-            try
-            {
-                await Radio.RequestAccessAsync();
-                foreach (Radio r in await Radio.GetRadiosAsync())
-                {
-                    if (r.Kind == RadioKind.WiFi) wifi.Add(r); else if (r.Kind == RadioKind.Bluetooth) bt.Add(r); else continue;
-                    r.StateChanged += delegate { App.Post(delegate { if (Changed != null) Changed(); }); };
-                }
-                if (Changed != null) Changed();
-            }
-            catch (Exception e) { loaded = false; App.Log(e); }
+            if (reading || (DateTime.UtcNow - readAt).TotalSeconds < 5) return;
+            reading = true;
+            try { await Load(); } catch (Exception e) { App.Log(e); }
+            finally { reading = false; Looked = true; }
+            Raise();
         }
 
-        public static void SetWifi(bool on) { Set(wifi, on); }
-        public static void SetBluetooth(bool on) { Set(bt, on); }
-        static async void Set(List<Radio> l, bool on)
+        static async Task Load()
         {
-            foreach (Radio r in l.ToArray())
-                try { await r.SetStateAsync(on ? RadioState.On : RadioState.Off); } catch (Exception e) { App.Log(e); }
+            // On a pool thread: from the UI thread, Windows' radio service sometimes answers "call pending" and changes nothing.
+            List<Radio> all = await Task.Run(async delegate { await Radio.RequestAccessAsync(); List<Radio> l = new List<Radio>(); foreach (Radio r in await Radio.GetRadiosAsync()) l.Add(r); return l; });
+            foreach (Radio r in wifi.Concat(bt)) try { r.StateChanged -= OnState; } catch (Exception) { }   // a radio that is gone
+            wifi = all.Where(r => r.Kind == RadioKind.WiFi).ToList(); bt = all.Where(r => r.Kind == RadioKind.Bluetooth).ToList();
+            foreach (Radio r in wifi.Concat(bt)) r.StateChanged += OnState;
+            readAt = DateTime.UtcNow;
+        }
+
+        public static Task<bool> SetWifi(bool on) { return Set(false, on); }
+        public static Task<bool> SetBluetooth(bool on) { return Set(true, on); }
+
+        /// <summary>Switches a radio, checks that it really changed, and asks again if it did not.</summary>
+        static async Task<bool> Set(bool blue, bool on)
+        {
+            if (changing > 0) { Raise(); return false; }
+            changing++; Exception last = null; bool done = false;
+            try
+            {
+                for (int i = 0; i < 3 && !done; i++)
+                {
+                    try
+                    {
+                        if (i > 0) await Load();
+                        List<Radio> l = blue ? bt : wifi; if (l.Count == 0) { await Load(); l = blue ? bt : wifi; }
+                        await Task.Run(async delegate { foreach (Radio r in l) if (On(r) != on) await r.SetStateAsync(on ? RadioState.On : RadioState.Off); });
+                        for (int k = 0; k < 12 && !(done = l.Count > 0 && l.All(r => On(r) == on)); k++) await Task.Delay(150);
+                    }
+                    catch (Exception e) { last = e; }
+                    if (!done) await Task.Delay(300);
+                }
+            }
+            finally { changing--; }
+            if (!done && last != null) App.Log(last);
+            Raise(); return done;
         }
     }
 

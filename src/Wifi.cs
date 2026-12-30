@@ -450,7 +450,7 @@ namespace MacBar
         {
             StackPanel p = Panel(W + 24), body = new StackPanel();
             ContentControl sw = new ContentControl(); sw.Focusable = false; bool? shown = null;
-            Action radio = delegate { bool on = Radios.WifiOn; if (shown != on) { shown = on; sw.Content = new Switch("Wi-Fi", on, delegate(bool v) { shown = v; Radios.SetWifi(v); }); } };
+            Action radio = delegate { bool on = Radios.WifiOn; if (Radios.Settled && shown != on) { shown = on; sw.Content = new Switch("Wi-Fi", on, delegate(bool v) { shown = v; Radios.SetWifi(v); }); } };
             Radios.Ensure(); radio();
             p.Children.Add(Top("Wi-Fi", sw));
             TextBlock say = Wrap("", T.Fg2); Action fill = null;

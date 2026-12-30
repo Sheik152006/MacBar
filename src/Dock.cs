@@ -135,21 +135,24 @@ namespace MacBar
     class DockItem
     {
         public string Kind = "app", Id = "", Name = "", Target = "", Args = "";   // Kind: app, start, downloads, bin, sep
-        public bool Kept, Active, Attention;
+        public bool Kept, Active, Attention, ById;   // ById: opened and drawn by its app identity, because its program file alone would open something else (web apps)
+        public DateTime Launched;
         public List<IntPtr> Wins = new List<IntPtr>();
         // view
         public Image Img; public FrameworkElement Face; public Border Dot; public Hit View; public double X, Scale = 1, Bounce, Width;
         public DateTime BounceFrom; public bool Bouncing;
         public bool Packaged { get { return Id.IndexOf('!') > 0; } }
         /// <summary>What the shell knows this app as, for its icon and name.</summary>
-        public string Parsing { get { return Kind == "bin" ? "shell:RecycleBinFolder" : Kind == "downloads" ? "shell:Downloads" : Target.Length > 0 && !Packaged ? Target : "shell:AppsFolder\\" + Id; } }
+        public string Parsing { get { return Kind == "bin" ? "shell:RecycleBinFolder" : Kind == "downloads" ? "shell:Downloads" : Target.Length > 0 && !Packaged && !ById ? Target : "shell:AppsFolder\\" + Id; } }
     }
 
     /// <summary>Accessible, clickable area of one icon.</summary>
     class Hit : Btn
     {
         public readonly DockItem Item;
-        public Hit(DockItem i) : base(null, 0, null) { Item = i; Hover = Brushes.Transparent; Label = i.Name; }
+        // Not fully transparent: Windows sends clicks on fully transparent pixels to whatever is behind the Dock.
+        static readonly Brush solid = T.B(1, 0, 0, 0);
+        public Hit(DockItem i) : base(null, 0, null) { Item = i; Hover = solid; SetNormal(i.Kind == "sep" ? Brushes.Transparent : solid); Label = i.Name; RenderTransform = new MatrixTransform(); }
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e) { }   // the Dock handles clicks and drags itself
         protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e) { }
     }
@@ -159,7 +162,7 @@ namespace MacBar
         const double Big = 1.55, Label_ = 34;
         const int WM_APPBAR = 0x8002;
         readonly Canvas root = new Canvas();
-        readonly Border bar = new Border(), tip = new Border(), edge = new Border();
+        readonly Border bar = new Border(), tip = new Border(), edge = new Border(), skirt = new Border();   // skirt: the gap under the Dock, so a click there still counts
         readonly TextBlock tipText = U.Text("", 12.5, T.Fg);
         readonly DispatcherTimer refresh = new DispatcherTimer(DispatcherPriority.Background), hide = new DispatcherTimer(), rise = new DispatcherTimer(), move = new DispatcherTimer(DispatcherPriority.Background);
         readonly Dictionary<string, BitmapSource> icons = new Dictionary<string, BitmapSource>();
@@ -167,7 +170,7 @@ namespace MacBar
         List<DockItem> items = new List<DockItem>(), kept = new List<DockItem>();
         N.WinEventProc cloakProc; IntPtr cloakHook; int shellMsg; bool docked, away, built, loaded;
         double mag, slide, mouseX = -1; bool inside, ticking; DockItem hot;
-        DockItem press, drag; Point pressAt;
+        DockItem press, drag, clicked; Point pressAt; int pressTime, dragFrom, clickTime;
         TimeSpan last;
 
         public DockWindow()
@@ -175,21 +178,27 @@ namespace MacBar
             AllowsTransparency = true;   // only for the round corners and the space icons grow into; the Dock itself is solid
             Title = "MacBar Dock"; Content = root; ShowInTaskbar = false;
             bar.SnapsToDevicePixels = true; tip.Child = tipText; tip.Visibility = Visibility.Collapsed; tip.IsHitTestVisible = false; tip.Padding = new Thickness(10, 4, 10, 5);
-            edge.Background = T.B(1, 0, 0, 0); edge.Height = 1; edge.Visibility = Visibility.Collapsed;
+            edge.Background = T.B(1, 0, 0, 0); edge.Height = 1; edge.Visibility = Visibility.Collapsed; skirt.Background = edge.Background; skirt.Height = Gap;
             refresh.Interval = TimeSpan.FromMilliseconds(70); refresh.Tick += delegate { refresh.Stop(); Update(); };
             hide.Interval = TimeSpan.FromMilliseconds(450); hide.Tick += delegate { hide.Stop(); if (WantAway && !inside && drag == null && Pop.Id != "dock") { away = true; Wake(); } };
             // A short rest at the edge raises it, so sweeping past a scroll bar or button does not.
-            rise.Interval = TimeSpan.FromMilliseconds(130); rise.Tick += delegate { rise.Stop(); if (!away) return; hide.Stop(); away = false; inside = true; mouseX = Mouse.GetPosition(root).X; if (Cfg.DockBin) RefreshBin(); Wake(); };
+            rise.Interval = TimeSpan.FromMilliseconds(130); rise.Tick += delegate { Rise(); };
             move.Interval = TimeSpan.FromMilliseconds(90); move.Tick += delegate { move.Stop(); Settle(); };
             root.MouseMove += delegate(object s, MouseEventArgs e) { Move(e.GetPosition(root)); };
             root.MouseLeave += delegate { Leave(); };
             edge.MouseEnter += delegate { if (away) rise.Start(); }; edge.MouseLeave += delegate { rise.Stop(); };
-            root.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { press = At(e.GetPosition(root).X); pressAt = e.GetPosition(root); root.CaptureMouse(); };
+            root.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { pressAt = e.GetPosition(root); press = At(pressAt); pressTime = Environment.TickCount; if (away) Rise(); if (press != null) root.CaptureMouse(); };
             root.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e) { Release(e.GetPosition(root)); };
-            root.LostMouseCapture += delegate { press = drag = null; };
-            root.MouseRightButtonUp += delegate(object s, MouseButtonEventArgs e) { DockItem i = At(e.GetPosition(root).X); if (i != null) ShowMenu(i); };
-            root.MouseDown += delegate(object s, MouseButtonEventArgs e) { DockItem i = At(e.GetPosition(root).X); if (e.ChangedButton == MouseButton.Middle && i != null && i.Kind == "app") Launch(i); };
+            root.LostMouseCapture += delegate { bool had = drag != null; press = drag = null; if (had) { Refresh(); Wake(); } };
+            root.MouseRightButtonUp += delegate(object s, MouseButtonEventArgs e) { DockItem i = At(e.GetPosition(root)); if (i != null) ShowMenu(i); };
+            root.MouseDown += delegate(object s, MouseButtonEventArgs e) { DockItem i = At(e.GetPosition(root)); if (e.ChangedButton == MouseButton.Middle && i != null && i.Kind == "app") Launch(i); };
             Pop.Changed += delegate { Settle(); };
+        }
+
+        void Rise()
+        {
+            rise.Stop(); if (!away) return;
+            hide.Stop(); away = false; inside = true; mouseX = Mouse.GetPosition(root).X; if (Cfg.DockBin) RefreshBin(); Wake();
         }
 
         // ── Size and place
@@ -305,6 +314,7 @@ namespace MacBar
                 int code = w.ToInt32();
                 if (code == 0x8006) { foreach (DockItem i in items) if (i.Wins.Contains(l) && !i.Active) { i.Attention = true; Bounce(i); Marks(i); } }
                 else if (code == 2) { known.Remove(l); Refresh(); }
+                else if (code == 6) { if (!open.Contains(l)) Refresh(); }   // got its title only after it opened
                 else if (code == 1 || code == 4 || code == 0x8004 || code == 13) { known.Remove(l); Refresh(); }   // an app may name itself only after its window opens
             }
             else if (msg == WM_APPBAR && w.ToInt32() == 1) Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Moved));
@@ -322,7 +332,7 @@ namespace MacBar
                 foreach (string e in Cfg.DockApps.Split('|'))
                 {
                     string[] f = e.Split('<'); if (f.Length < 4) continue;
-                    DockItem i = new DockItem(); i.Id = f[0]; i.Name = f[1]; i.Target = f[2]; i.Args = f[3].Replace('\u0001', '|').Replace('\u0002', '<'); i.Kept = true; kept.Add(i);
+                    DockItem i = new DockItem(); i.Id = f[0]; i.Name = f[1]; i.Target = f[2]; i.Args = f[3].Replace('\u0001', '|').Replace('\u0002', '<'); i.ById = f.Length > 4 && f[4] == "id"; i.Kept = true; kept.Add(i);
                 }
                 return;
             }
@@ -342,7 +352,7 @@ namespace MacBar
         }
         static string Explorer { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"); } }
         /// <summary>"-" means the user removed every app, as opposed to a first run.</summary>
-        void SaveKept() { Cfg.DockApps = kept.Count == 0 ? "-" : string.Join("|", kept.Select(i => i.Id + "<" + i.Name + "<" + i.Target + "<" + i.Args.Replace('|', '\u0001').Replace('<', '\u0002'))); Cfg.Save(); }
+        void SaveKept() { Cfg.DockApps = kept.Count == 0 ? "-" : string.Join("|", kept.Select(i => i.Id + "<" + i.Name + "<" + i.Target + "<" + i.Args.Replace('|', '\u0001').Replace('<', '\u0002') + (i.ById ? "<id" : ""))); Cfg.Save(); }
 
         static bool IsAppWindow(IntPtr h)
         {
@@ -362,7 +372,7 @@ namespace MacBar
             if (!Cfg.Dock || drag != null) return;
             List<IntPtr> wins = new List<IntPtr>();
             N.EnumWindows(delegate(IntPtr h, IntPtr l) { if (IsAppWindow(h)) wins.Add(h); return true; }, IntPtr.Zero);   // front to back
-            IntPtr fg = N.GetForegroundWindow();
+            IntPtr fg = N.RootOf(N.GetForegroundWindow());   // with one of its dialogs in front, an app counts as in front
             List<DockItem> running = items.Where(i => i.Kind == "app" && !i.Kept).ToList();
             foreach (DockItem i in kept.Concat(running)) { i.Wins.Clear(); i.Active = false; }
             foreach (IntPtr h in wins)
@@ -401,6 +411,7 @@ namespace MacBar
         static string NameFor(DockItem i, IntPtr h)
         {
             string n = i.Id.Length > 0 ? Shell.NameOf("shell:AppsFolder\\" + i.Id) : null;
+            i.ById = !string.IsNullOrEmpty(n) && !i.Packaged;
             if (string.IsNullOrEmpty(n) && i.Target.Length > 0)
                 try { n = FileVersionInfo.GetVersionInfo(i.Target).FileDescription; } catch (FileNotFoundException) { }
             if (string.IsNullOrWhiteSpace(n)) n = i.Target.Length > 0 ? Path.GetFileNameWithoutExtension(i.Target) : N.TitleOf(h);
@@ -412,7 +423,7 @@ namespace MacBar
         void Build()
         {
             built = true;
-            root.Children.Clear(); root.Children.Add(bar);
+            root.Children.Clear(); root.Children.Add(bar); root.Children.Add(skirt);
             foreach (DockItem i in items)
             {
                 i.Width = i.Kind == "sep" ? 13 : Slot;
@@ -440,7 +451,7 @@ namespace MacBar
                 Image m = new Image(); m.Stretch = Stretch.Uniform; RenderOptions.SetBitmapScalingMode(m, BitmapScalingMode.Linear); i.Face = m;
             }
             i.Face.RenderTransform = new MatrixTransform();
-            if (i.Kind == "app") { i.Dot = new Border(); i.Dot.Height = 4; i.Dot.CornerRadius = new CornerRadius(2); i.Dot.IsHitTestVisible = false; }
+            if (i.Kind == "app") { i.Dot = new Border(); i.Dot.Height = 4; i.Dot.CornerRadius = new CornerRadius(2); i.Dot.IsHitTestVisible = false; i.Dot.RenderTransform = new TranslateTransform(); }
             i.View = new Hit(i); DockItem me = i; if (i.Kind == "sep") AutomationProperties.SetName(i.View, "Separator"); i.View.Click += delegate { Activate(me); };   // reached by screen readers
         }
 
@@ -452,14 +463,15 @@ namespace MacBar
                 if (!bin && File.Exists(file) && (DateTime.UtcNow - File.GetLastWriteTimeUtc(file)).TotalDays < 7)
                     using (FileStream f = File.OpenRead(file)) { BitmapFrame c = BitmapFrame.Create(f, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad); c.Freeze(); return c; }
             }
-            catch (Exception e) { App.Log(e); }   // damaged cache file: ask the shell again
+            catch (Exception) { }   // damaged or just being written: ask the shell
             BitmapSource b = Shell.IconOf(key, px) ?? (exe.Length > 0 ? Shell.IconOf(exe, px) : null) ?? Shell.IconOf("shell:AppsFolder\\" + id, px);
             if (b == null || bin) return b;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
                 PngBitmapEncoder p = new PngBitmapEncoder(); p.Frames.Add(BitmapFrame.Create(b));
-                using (FileStream f = File.Create(file)) p.Save(f);
+                string part = file + "." + Guid.NewGuid().ToString("N"); using (FileStream f = File.Create(part)) p.Save(f);
+                try { File.Delete(file); File.Move(part, file); } catch (IOException) { File.Delete(part); }   // another request for the same icon was quicker
             }
             catch (Exception e) { App.Log(e); }   // no room or no access: works without the cache
             return b;
@@ -486,7 +498,7 @@ namespace MacBar
             if (i.Dot == null) return;
             i.Dot.Visibility = i.Wins.Count > 0 ? Visibility.Visible : Visibility.Hidden;
             i.Dot.Background = i.Attention ? T.Orange : i.Active ? T.Accent : T.Fg2; i.Dot.Width = i.Active ? 12 : 4;
-            Canvas.SetLeft(i.Dot, i.X - i.Dot.Width / 2);
+            ((TranslateTransform)i.Dot.RenderTransform).X = i.X - i.Dot.Width / 2;
         }
 
         /// <summary>Lays icons out around the pointer: each keeps its place on the bar while its neighbours make room.</summary>
@@ -504,7 +516,7 @@ namespace MacBar
             }
             if (!found) { anchorOld = x0 + total; anchorNew = sum; }
             double left = mag <= 0 ? x0 : anchorOld - anchorNew, off = slide * (BarH + Gap + 4), floor = Height - Gap - BarH + off, foot = Height - Gap - 12 + off;
-            bar.Width = sum + 14; bar.Height = BarH; Canvas.SetLeft(bar, Math.Round(left - 7)); Canvas.SetTop(bar, floor);
+            bar.Width = skirt.Width = sum + 14; bar.Height = BarH; Canvas.SetLeft(bar, Math.Round(left - 7)); Canvas.SetTop(bar, floor); Canvas.SetLeft(skirt, Math.Round(left - 7)); Canvas.SetTop(skirt, floor + BarH);
             foreach (DockItem i in items)
             {
                 double w = i.Width + (i.Scale - 1) * S; i.X = left + w / 2; left += w;
@@ -512,8 +524,11 @@ namespace MacBar
                 if (i.Kind == "sep") { Canvas.SetLeft(i.Face, Math.Round(i.X)); Canvas.SetTop(i.Face, floor + (BarH - S * 0.8) / 2); }
                 else { double s = i.Scale, up = i.Bounce + (i.Attention ? off * Math.Min(1, i.Bounce / (S * 0.4)) : 0);   // an app asking for attention peeks out of a hidden Dock
                     ((MatrixTransform)i.Face.RenderTransform).Matrix = new Matrix(s, 0, 0, s, i.X - S * s / 2, foot - S * s - up); }
-                if (i.Dot != null) { Canvas.SetLeft(i.Dot, i.X - i.Dot.Width / 2); Canvas.SetTop(i.Dot, foot + 4); }
-                Canvas.SetLeft(i.View, i.X - i.Width / 2); Canvas.SetTop(i.View, floor);
+                if (i.Dot != null) ((TranslateTransform)i.Dot.RenderTransform).X = i.X - i.Dot.Width / 2;
+                if (i.Dot != null) ((TranslateTransform)i.Dot.RenderTransform).Y = foot + 4;
+                // The clickable area is the whole icon as drawn, also the part that has grown out of the bar.
+                double head = i.Kind == "sep" ? floor : Math.Min(floor, foot - S * i.Scale);
+                ((MatrixTransform)i.View.RenderTransform).Matrix = new Matrix(w / i.Width, 0, 0, (floor + BarH - head) / BarH, i.X - w / 2, head);
             }
             bool show = hot != null && hot.Kind != "sep" && inside && drag == null && Pop.Id != "dock" && slide < 0.05;
             tip.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
@@ -568,12 +583,20 @@ namespace MacBar
             return null;
         }
 
+        /// <summary>The icon under a point, as drawn. Nothing while the Dock is out of sight.</summary>
+        DockItem At(Point p)
+        {
+            if (away && slide > 0.5) return null;
+            DockItem i = At(p.X); if (i == null) return null;
+            return p.Y >= Math.Min(Height - Gap - BarH, Height - Gap - 12 - S * i.Scale) ? i : null;
+        }
+
         void Move(Point p)
         {
             if (slide > 0.5 && away) return;
             hide.Stop(); mouseX = p.X;
             if (!inside) { inside = true; if (Cfg.DockBin) RefreshBin(); }
-            if (press != null && press.Kind == "app" && drag == null && Math.Abs(p.X - pressAt.X) > 8) { drag = press; Panel.SetZIndex(drag.Face, 5); Pop.Dismiss(); }
+            if (press != null && press.Kind == "app" && drag == null && Math.Abs(p.X - pressAt.X) > 8) { drag = press; dragFrom = items.IndexOf(drag); Panel.SetZIndex(drag.Face, 5); Pop.Dismiss(); }
             if (drag != null) Reorder(p.X);
             hot = At(p.X); Wake();
         }
@@ -595,12 +618,14 @@ namespace MacBar
             if (d != null)
             {
                 Panel.SetZIndex(d.Face, 0);
+                // A quick click with a slightly moving hand is still a click.
+                if (items.IndexOf(d) == dragFrom && Environment.TickCount - pressTime < 350 && Math.Abs(p.X - pressAt.X) < Slot * 0.6) { Update(); Wake(); Activate(d); return; }
                 int at = items.IndexOf(d); bool before = items.Skip(at + 1).Any(x => x.Kept);   // dropped among the kept apps: keep it
                 if (before) d.Kept = true;
                 kept = items.Where(x => x.Kind == "app" && x.Kept).ToList(); SaveKept(); Update(); Wake();
                 return;
             }
-            if (i == null || At(p.X) != i) { Pop.Dismiss(); return; }
+            if (i == null || At(p) != i) { Pop.Dismiss(); return; }
             Activate(i);
         }
 
@@ -609,23 +634,38 @@ namespace MacBar
         void Activate(DockItem i)
         {
             Pop.Dismiss();
-            if (i.Kind == "start") { N.Keys(0x5B); return; }
-            if (i.Kind == "downloads") { N.Run("shell:Downloads"); return; }
-            if (i.Kind == "bin") { N.Run("shell:RecycleBinFolder"); return; }
-            if (i.Wins.Count == 0 || (Keyboard.Modifiers & ModifierKeys.Shift) != 0) { Launch(i); return; }
-            if (!i.Active) { Front(i.Wins[0]); return; }
+            // The second half of a double-click must not hide the window the first one just opened.
+            int now = Environment.TickCount; if (i == clicked && now - clickTime < N.DoubleClick) return;
+            clicked = i; clickTime = now;
+            if (i.Kind == "start") { N.StartMenu(); return; }
+            Update();   // decide from what is on screen now, not from the last message
+            if (i.Kind == "downloads") { Folder("shell:Downloads"); return; }
+            if (i.Kind == "bin") { Folder("shell:RecycleBinFolder"); return; }
+            if (i.Wins.Count == 0 || N.ShiftDown) { Launch(i); return; }
+            if (!i.Active) { IntPtr h = i.Wins.FirstOrDefault(w => !N.IsIconic(w)); N.Front(h != IntPtr.Zero ? h : i.Wins[0]); return; }
             if (i.Wins.Count == 1) { N.ShowWindowAsync(i.Wins[0], 6); return; }
             ShowMenu(i);   // several windows and already in front: let the user choose
         }
 
-        static void Front(IntPtr h) { if (N.IsIconic(h)) N.ShowWindowAsync(h, 9); if (!N.SetForegroundWindow(h)) N.SwitchToThisWindow(h, true); }
+        /// <summary>Goes to the window that already shows this folder, instead of opening one more each time.</summary>
+        void Folder(string what)
+        {
+            string n = Shell.NameOf(what); IntPtr w = string.IsNullOrEmpty(n) ? IntPtr.Zero : open.FirstOrDefault(h => N.ClassOf(h) == "CabinetWClass" && (N.TitleOf(h) + " - ").StartsWith(n + " - "));
+            if (w == IntPtr.Zero || N.ShiftDown) N.Run(what); else if (N.GetForegroundWindow() == w) N.ShowWindowAsync(w, 6); else N.Front(w);
+        }
 
         void Launch(DockItem i)
         {
-            if (i.Wins.Count == 0) Bounce(i);
+            if (i.Wins.Count == 0)
+            {
+                if ((DateTime.UtcNow - i.Launched).TotalSeconds < 3) return;   // still opening
+                i.Launched = DateTime.UtcNow; Bounce(i);
+            }
+            string app = i.Id.Length > 0 ? "shell:AppsFolder\\" + i.Id : null;
+            Action failed = delegate { i.Launched = DateTime.MinValue; i.Bouncing = false; App.IslandWin.Hud("open", "\uE7BA", T.Orange, "Can't open " + i.Name, -1, 3000); };
             if (i.Id == "Microsoft.Windows.Explorer") N.Run(Explorer);
-            else if (i.Target.Length > 0 && !i.Packaged) N.Run(i.Target, i.Args);
-            else N.Run(Explorer, "shell:AppsFolder\\" + i.Id);
+            else if (i.Target.Length > 0 && !i.Packaged && !i.ById) N.Run(i.Target, i.Args, app == null ? failed : delegate { N.Run(app, "", failed); });   // an update may have moved the program
+            else N.Run(app, "", failed);
         }
 
         void ShowMenu(DockItem i)
@@ -640,14 +680,14 @@ namespace MacBar
             }
             else
             {
-                foreach (IntPtr w in i.Wins.Take(12)) { IntPtr h = w; string t = N.TitleOf(h); m.Add(new MI(t.Length > 46 ? t.Substring(0, 45) + "…" : t, delegate { Front(h); }).Checked(h == N.GetForegroundWindow())); }
+                foreach (IntPtr w in i.Wins.Take(12)) { IntPtr h = w; string t = N.TitleOf(h); m.Add(new MI(t.Length > 46 ? t.Substring(0, 45) + "…" : t, delegate { N.Front(h); }).Checked(h == N.GetForegroundWindow())); }
                 if (i.Wins.Count > 0) m.Add(MI.Line);
                 m.Add(new MI(i.Wins.Count > 0 ? "New Window" : "Open", delegate { Launch(i); }));
                 m.Add(new MI("Keep in Dock", delegate { Keep(i, !i.Kept); }).Checked(i.Kept));
                 if (i.Target.Length > 0 && !i.Packaged) m.Add(new MI("Show in File Explorer", delegate { N.Run("explorer.exe", "/select,\"" + i.Target + "\""); }));
                 if (i.Wins.Count > 0)
                 {
-                    m.Add(MI.Line); m.Add(new MI("Hide", delegate { foreach (IntPtr h in i.Wins) N.ShowWindowAsync(h, 6); }));
+                    m.Add(MI.Line); m.Add(new MI("Hide", delegate { foreach (IntPtr h in i.Wins.ToList()) N.ShowWindowAsync(h, 6); }));
                     m.Add(new MI(i.Wins.Count > 1 ? "Quit (" + i.Wins.Count + " windows)" : "Quit", delegate { foreach (IntPtr h in i.Wins.ToList()) N.PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero); }));
                 }
             }
