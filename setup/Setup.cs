@@ -37,6 +37,13 @@ namespace MacBar.Setup
             if (d >= 0 && d + 1 < args.Length) Work.Dir = Path.GetFullPath(args[d + 1]).TrimEnd('\\');
             else if (remove) Work.Dir = Path.GetDirectoryName(Work.Self);
 
+            // Its own folder must be free to be deleted, and its own file can go only after it has ended.
+            if (remove) Environment.CurrentDirectory = Environment.SystemDirectory;
+            try { return Run(args, remove); } finally { Work.DeleteSelf(); }
+        }
+
+        static int Run(string[] args, bool remove)
+        {
             if (!Has(args, "/silent")) { new Application().Run(new SetupWindow(remove)); return SetupWindow.Result; }
             try
             {
@@ -124,13 +131,8 @@ namespace MacBar.Setup
                 if (k != null && Same(k.GetValue("InstallLocation") as string, Dir)) Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
             if (Same(ShortcutTarget(), Exe)) File.Delete(Shortcut);
 
-            // A running program can't be deleted, but it can be moved out of the way.
-            if (Same(Path.GetDirectoryName(Self), Dir))
-            {
-                string away = Path.Combine(Path.GetTempPath(), "MacBar-Uninstall-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".exe");
-                try { File.Move(Self, away); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            }
-            foreach (string f in Program_) if (!Same(Path.Combine(Dir, f), Self) || !File.Exists(Self)) Delete(Path.Combine(Dir, f));
+            selfToo = Same(Path.GetDirectoryName(Self), Dir);
+            foreach (string f in Program_) if (!Same(Path.Combine(Dir, f), Self)) Delete(Path.Combine(Dir, f));
             if (purge)
             {
                 Delete(Path.Combine(Dir, "MacBar.ini")); Delete(Path.Combine(Dir, "MacBar.ini.tmp"));
@@ -140,6 +142,22 @@ namespace MacBar.Setup
                 foreach (string d in new[] { icons, data }) if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) Directory.Delete(d);
             }
             if (Directory.Exists(Dir) && !Directory.EnumerateFileSystemEntries(Dir).Any()) Directory.Delete(Dir);
+        }
+
+        static bool selfToo;
+
+        /// <summary>
+        /// A running program can't delete itself. A hidden command does it a moment later, and removes the folder if it is empty.
+        /// The paths travel as variables, so no character in them is read as part of the command.
+        /// </summary>
+        public static void DeleteSelf()
+        {
+            if (!selfToo) return;
+            ProcessStartInfo p = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                "/d /c for /l %i in (1,1,20) do (del /f /q \"%MB_SELF%\" 2>nul & if exist \"%MB_SELF%\" (ping -n 2 127.0.0.1 >nul) else (rmdir \"%MB_DIR%\" 2>nul & exit))");
+            p.UseShellExecute = false; p.CreateNoWindow = true; p.WorkingDirectory = Environment.SystemDirectory;
+            p.EnvironmentVariables["MB_SELF"] = Self; p.EnvironmentVariables["MB_DIR"] = Dir;
+            using (Process.Start(p)) { }
         }
 
         // ── Pieces

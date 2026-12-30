@@ -15,7 +15,7 @@ jobs:
     permissions:
       contents: write   # to publish the release of a version tag
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Build
         shell: cmd
