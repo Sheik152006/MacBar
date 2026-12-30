@@ -22,9 +22,11 @@ public static class Wlan {
  [DllImport("iphlpapi")] static extern IntPtr IcmpCreateFile();
  [DllImport("iphlpapi")] static extern bool IcmpCloseHandle(IntPtr h);
  [DllImport("iphlpapi")] static extern uint IcmpSendEcho2Ex(IntPtr h, IntPtr ev, IntPtr apc, IntPtr ctx, uint src, uint dst, byte[] d, ushort n, IntPtr opt, IntPtr rep, uint size, uint to);
- static IntPtr H; static readonly IntPtr Z = IntPtr.Zero;
- static void Ck(uint c) { if (c != 0) throw new WlanError(c); }
- static Wlan() { uint n; Ck(WlanOpenHandle(2, Z, out n, out H)); }
+ static readonly IntPtr Z = IntPtr.Zero; static IntPtr open; static readonly object gate = new object();
+ // Opened on first use, and again after the Wi-Fi service was stopped or restarted.
+ static IntPtr H { get { lock (gate) { if (open == Z) { uint n; IntPtr h; uint c = WlanOpenHandle(2, Z, out n, out h); if (c != 0) throw new WlanError(c); open = h; } return open; } } }
+ static void Ck(uint c) { if (c == 0) return; if (c == 6 || c == 1062 || c == 1722 || c == 1726) lock (gate) open = Z; throw new WlanError(c); }
+ public static bool IsKey(string s) { return s.Length >= 8 && s.Length <= 63 || s.Length == 64 && s.All(Uri.IsHexDigit); }
  static string Ssid(IntPtr p, int o) { int n = Math.Min(32, Marshal.ReadInt32(p, o)); var b = new byte[Math.Max(0, n)]; Marshal.Copy(p + o + 4, b, 0, b.Length); return Encoding.UTF8.GetString(b); }
  public static Dictionary<Guid, string> Interfaces() { IntPtr l; Ck(WlanEnumInterfaces(H, Z, out l)); try { var r = new Dictionary<Guid, string>(); int n = Marshal.ReadInt32(l); for (int i = 0; i < n; i++) { var p = l + 8 + i * 532; r[(Guid)Marshal.PtrToStructure(p, typeof(Guid))] = Marshal.PtrToStringUni(p + 16); } return r; } finally { WlanFreeMemory(l); } }
  public static void Scan(Guid g) { Ck(WlanScan(H, ref g, Z, Z, Z)); }
@@ -49,7 +51,7 @@ public static class Wlan {
  public static void Connect(Guid g, string profile, string bssid) { IntPtr m = Marshal.AllocHGlobal(20); try { Marshal.Copy(new byte[] { 0x80, 1, 20, 0, 1, 0, 0, 0, 1, 0, 0, 0 }.Concat(bssid.Split('-').Select(x => Convert.ToByte(x, 16))).Concat(new byte[2]).ToArray(), 0, m, 20); var p = new CP { mode = 0, profile = profile, type = 1, bssids = m }; Ck(WlanConnect(H, ref g, ref p, Z)); } finally { Marshal.FreeHGlobal(m); } }
  public static bool CanAdd(NearNet n) { return !n.Secure || n.Auth == 4 || n.Auth == 7 || n.Auth == 9; }
  public static string BuildProfile(NearNet n, string pw) { Func<string, string> E = System.Security.SecurityElement.Escape; string auth = !n.Secure ? (n.Auth == 10 ? "OWE" : "open") : n.Auth == 9 ? "WPA3SAE" : n.Auth == 4 ? "WPAPSK" : "WPA2PSK"; string enc = !n.Secure ? (n.Auth == 10 ? "AES" : "none") : n.Cipher == 2 ? "TKIP" : "AES";
-  string hex = BitConverter.ToString(Encoding.UTF8.GetBytes(n.Ssid)).Replace("-", ""); string key = !n.Secure ? "" : "<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>" + E(pw) + "</keyMaterial></sharedKey>";
+  string hex = BitConverter.ToString(Encoding.UTF8.GetBytes(n.Ssid)).Replace("-", ""); string key = !n.Secure ? "" : "<sharedKey><keyType>" + (pw.Length == 64 ? "networkKey" : "passPhrase") + "</keyType><protected>false</protected><keyMaterial>" + E(pw) + "</keyMaterial></sharedKey>";
   return "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>" + E(n.Ssid) + "</name><SSIDConfig><SSID><hex>" + hex + "</hex><name>" + E(n.Ssid) + "</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>" + (n.Secure ? "auto" : "manual") + "</connectionMode><MSM><security><authEncryption><authentication>" + auth + "</authentication><encryption>" + enc + "</encryption><useOneX>false</useOneX></authEncryption>" + key + "</security></MSM></WLANProfile>"; }
  public static void Add(Guid g, string xml) { uint why; uint c = WlanSetProfile(H, ref g, 0, xml, null, false, Z, out why); if (c == 5) c = WlanSetProfile(H, ref g, 2, xml, null, false, Z, out why); Ck(c); }
  public static int Ping(IPAddress src, IPAddress dst, int ms) { IntPtr h = IcmpCreateFile(), b = Marshal.AllocHGlobal(256); try { uint n = IcmpSendEcho2Ex(h, Z, Z, Z, BitConverter.ToUInt32(src.GetAddressBytes(), 0), BitConverter.ToUInt32(dst.GetAddressBytes(), 0), new byte[32], 32, Z, b, 256, (uint)ms); return n == 0 || Marshal.ReadInt32(b, 4) != 0 ? -1 : Marshal.ReadInt32(b, 8); } finally { Marshal.FreeHGlobal(b); IcmpCloseHandle(h); } }

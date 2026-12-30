@@ -45,10 +45,17 @@ namespace MacBar
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int RegisterWindowMessage(string s);
-        [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, ref COPYDATA l);
         [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr SendMessageTimeout(IntPtr h, int m, IntPtr w, string l, int flags, int ms, out IntPtr res);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr SendMessageTimeout(IntPtr h, int m, IntPtr w, ref COPYDATA l, int flags, int ms, out IntPtr res);
+        [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+        [DllImport("user32.dll")] static extern uint GetDpiForSystem();
+        [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, int f);
+        [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int Size; public RECT All, Work; public int Flags; }
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
         [DllImport("user32.dll")]
         public static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc cb, uint pid, uint tid, uint flags);
         [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr h);
@@ -85,7 +92,13 @@ namespace MacBar
         [DllImport("powrprof.dll")] public static extern bool SetSuspendState(bool hibernate, bool force, bool noWake);
 
         public static readonly IntPtr TOPMOST = new IntPtr(-1), NOTOPMOST = new IntPtr(-2);
-        public const int SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 16;
+        public const int SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 16, SWP_ASYNC = 0x4000;
+
+        /// <summary>Scale of the main screen now. WPF's own screen sizes keep the scale MacBar was started with.</summary>
+        public static double ScreenScale { get { return App.Bar != null && App.Bar.H != IntPtr.Zero ? App.Bar.Scale : GetDpiForSystem() / 96.0; } }
+        public static double ScreenW { get { return GetSystemMetrics(0) / ScreenScale; } }
+        public static double ScreenH { get { return GetSystemMetrics(1) / ScreenScale; } }
+        public static double WorkBottom { get { RECT r = new RECT(); SystemParametersInfo(0x30, 0, ref r, 0); return r.B / ScreenScale; } }
 
         public static string ClassOf(IntPtr h) { StringBuilder s = new StringBuilder(128); GetClassName(h, s, 128); return s.ToString(); }
         public static string TitleOf(IntPtr h) { StringBuilder s = new StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
@@ -140,10 +153,8 @@ namespace MacBar
         /// <summary>Places a window on a fraction of the work area, compensating for Windows' invisible resize borders.</summary>
         public static void Tile(IntPtr h, double x, double y, double w, double hh)
         {
-            if (!IsWindow(h)) return;
-            if (IsZoomed(h)) ShowWindow(h, 9);
-            RECT wa = new RECT(), full, vis;
-            SystemParametersInfo(0x30, 0, ref wa, 0);
+            RECT wa, full, vis;
+            if (!Free(h, out wa)) return;
             GetWindowRect(h, out full);
             if (DwmGetWindowAttribute(h, 9, out vis, 16) != 0) vis = full;
             int W = wa.R - wa.L, H = wa.B - wa.T;
@@ -151,18 +162,27 @@ namespace MacBar
             int t = wa.T + (int)(H * y) - (vis.T - full.T);
             int cw = (int)(W * w) + (vis.L - full.L) + (full.R - vis.R);
             int ch = (int)(H * hh) + (vis.T - full.T) + (full.B - vis.B);
-            SetWindowPos(h, IntPtr.Zero, l, t, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(h, IntPtr.Zero, l, t, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNC);
         }
 
         public static void Center(IntPtr h)
         {
-            if (!IsWindow(h)) return;
-            if (IsZoomed(h)) ShowWindow(h, 9);
-            RECT wa = new RECT(), r;
-            SystemParametersInfo(0x30, 0, ref wa, 0);
+            RECT wa, r;
+            if (!Free(h, out wa)) return;
             GetWindowRect(h, out r);
             SetWindowPos(h, IntPtr.Zero, wa.L + (wa.R - wa.L - r.R + r.L) / 2, wa.T + (wa.B - wa.T - r.B + r.T) / 2, 0, 0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNC);
+        }
+
+        /// <summary>Readies a window for moving and finds the free area of the screen it is on. False for one that is gone or not responding.</summary>
+        static bool Free(IntPtr h, out RECT work)
+        {
+            work = new RECT();
+            if (!IsWindow(h) || IsHungAppWindow(h)) return false;
+            if (IsZoomed(h) || IsIconic(h)) ShowWindow(h, 9);
+            MONITORINFO i = new MONITORINFO(); i.Size = Marshal.SizeOf(i);
+            if (!GetMonitorInfo(MonitorFromWindow(h, 2), ref i)) return false;
+            work = i.Work; return true;
         }
 
         public static bool IsTopmost(IntPtr h) { return (GetWindowLong(h, -20) & 8) != 0; }

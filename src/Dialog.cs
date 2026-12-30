@@ -40,10 +40,11 @@ namespace MacBar
             box.FontSize = 14; box.Padding = new Thickness(7, 6, 7, 6); box.Margin = new Thickness(0, 12, 0, 16); box.Background = T.Track; box.Foreground = T.Fg; box.BorderBrush = T.Fg3;
             AutomationProperties.SetName(box, title);
             StackPanel body = new StackPanel(); Window w = Make(title, body);
-            Action go = delegate { string v = read(); if (secret && (v.Length < 8 || v.Length > 63)) return; w.Close(); done(v); };
+            TextBlock wrong = Note("Wi-Fi passwords have 8 to 63 characters."); wrong.Foreground = T.Red; wrong.Margin = new Thickness(0, -8, 0, 14); wrong.Visibility = Visibility.Collapsed;
+            Action go = delegate { string v = read(); if (secret && !WifiKit.Wlan.IsKey(v)) { wrong.Visibility = Visibility.Visible; box.Focus(); return; } w.Close(); done(v); };
             box.KeyDown += delegate(object s, System.Windows.Input.KeyEventArgs e) { if (e.Key == System.Windows.Input.Key.Enter) go(); };
             StackPanel row = U.Row(Button("Cancel", false, w.Close), Button(ok, true, go)); row.HorizontalAlignment = HorizontalAlignment.Right;
-            body.Children.Add(Note(note)); body.Children.Add(box); body.Children.Add(row);
+            body.Children.Add(Note(note)); body.Children.Add(box); body.Children.Add(wrong); body.Children.Add(row);
             w.Show(); w.Activate(); box.Focus();
         }
 

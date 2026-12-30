@@ -36,6 +36,7 @@ namespace MacBar
         public static event Action Changed;
         static readonly DispatcherTimer poll = new DispatcherTimer(DispatcherPriority.Background);
         static bool open, refreshing;
+        public static bool Looked; public static int Tries;   // read at least once; counts switch requests, so a refused one is drawn back
 
         static Wifi()
         {
@@ -54,6 +55,7 @@ namespace MacBar
         public static string Text(Exception x)
         {
             WlanError e = x as WlanError;
+            if (x is DllNotFoundException || e != null && e.Code == 1062) return "Wi-Fi isn't available on this PC, or its Windows service is off.";
             return e != null && e.Code == 5 ? "Windows blocked this. Turn on Location for desktop apps in Settings, Privacy & security, Location." : x.Message;
         }
 
@@ -70,7 +72,7 @@ namespace MacBar
                 Sync();
             }
             catch (Exception x) { Error = Text(x); }
-            finally { refreshing = false; }
+            finally { refreshing = false; Looked = true; }
             Raise();
         }
 
@@ -234,7 +236,9 @@ namespace MacBar
         static async Task Settle(int max) { for (int i = 0; i < max; i++) { await Task.Delay(1000); await RefreshNow(); if (Both && i > 7) return; } }
         public static bool Both { get { return All.Count(x => x.Up && x.Ip != null) > 1; } }
 
-        public static async Task Share(bool on)
+        public static async Task Share(bool on) { try { await Turn(on); } finally { Tries++; Raise(); } }
+
+        static async Task Turn(bool on)
         {
             if (!on) { ShareOff(false); Say("Sharing is off."); return; }
             if (Busy || Sharing) return;
@@ -306,7 +310,7 @@ namespace MacBar
                     : "Main alone " + one.ToString("0") + " Mbps, both " + two.ToString("0") + " Mbps. " + (g > 10 ? g.ToString("0") + "% faster together." : g < -10 ? (-g).ToString("0") + "% slower together, so leave sharing off." : "No real difference."));
             }
             catch (Exception x) { t(Text(x)); }
-            finally { if (temp) { Sharing = false; Heal(true); } Busy = false; Raise(); }
+            finally { if (temp) { Sharing = false; Heal(true); if (!open) poll.Stop(); } Busy = false; Raise(); }
         }
 
         static Splitter dl;
@@ -315,12 +319,12 @@ namespace MacBar
         public static async void Download(string url)
         {
             if (dl != null) return;
-            Engine(); Splitter d = dl = new Splitter(); Stopwatch w = Stopwatch.StartNew();
+            Splitter d = dl = new Splitter(); Stopwatch w = Stopwatch.StartNew();
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
             DlText = "Starting…"; Raise();
             try
             {
-                Task job = Task.Run(() => d.Run(url, dir, eng.Lanes));
+                Engine(); Task job = Task.Run(() => d.Run(url, dir, eng.Lanes));
                 while (await Task.WhenAny(job, Task.Delay(1000)) != job)
                     if (d.Total > 0) { DlText = (d.Done / 1e6).ToString("0") + " of " + (d.Total / 1e6).ToString("0") + " MB, " + (d.Done * 8 / 1e6 / w.Elapsed.TotalSeconds).ToString("0") + " Mbps"; Raise(); }
                 await job;
@@ -376,7 +380,7 @@ namespace MacBar
                 if (!File.Exists(HistFile)) return new List<string[]>();
                 return File.ReadAllLines(HistFile).Skip(1).Reverse().Select(l => l.Split(',')).Where(x => x.Length == 5).Take(6).ToList();
             }
-            catch (IOException) { return new List<string[]>(); }
+            catch (Exception e) { App.Log(e); return new List<string[]>(); }
         }
 
         // ── Health check: (0 good, 1 improve, 2 problem), title, advice
@@ -477,14 +481,14 @@ namespace MacBar
                 if (wifiTab == 0)
                 {
                     if (drawn != 0) { was = null; body.Children.Clear(); body.Children.Add(nets); }
-                    string now = string.Join("|", Wifi.All.Select(x => x.Id + x.C.Ssid + x.C.State)) + savedList;
+                    string now = string.Join("|", Wifi.All.Select(x => x.Id + x.C.Ssid + x.C.State)) + savedList + Wifi.Looked;
                     if (now != was) { bool first = was == null || near == null; was = now; if (first) scan(); else { Adapter a = sel(); if (a != null) RefreshNets(a, delegate(List<NearNet> n) { near = n; if (!closed) list(); }); } }
                     if (drawn != 0) list();
                 }
                 else
                 {
                     // Redraw only when something shown has changed: the refresh runs every 4 seconds.
-                    string key = wifiTab == 1 ? string.Join("|", Wifi.All.Select(x => x.Id + x.C.Ssid + x.C.State + x.C.Quality + x.C.Rx + x.Ip + x.Ms + x.Main)) + Wifi.ShareInfo + Wifi.CompareText + Wifi.DlText + Wifi.Sharing
+                    string key = wifiTab == 1 ? string.Join("|", Wifi.All.Select(x => x.Id + x.C.Ssid + x.C.State + x.C.Quality + x.C.Rx + x.Ip + x.Ms + x.Main)) + Wifi.Looked + Wifi.ShareInfo + Wifi.CompareText + Wifi.DlText + Wifi.Sharing + Wifi.Tries
                         : wifiTab == 2 ? Wifi.All.Count + Wifi.TestState + Wifi.Testing + Wifi.Down + Wifi.Up : Wifi.Checking + "" + Wifi.Checks.GetHashCode() + (Wifi.Prefs == null ? 0 : Wifi.Prefs.GetHashCode());
                     if (drawn == wifiTab && key == was) return;
                     was = key; body.Children.Clear(); if (wifiTab == 1) AdapterCards(body); else if (wifiTab == 2) SpeedTab(body); else OptionsTab(body); }
@@ -509,7 +513,7 @@ namespace MacBar
             Btn re = new Btn("\uE72C", 12, 26, T.Fg, scan); re.Label = "Scan again";
             Btn sv = new Btn(U.Text(savedList ? "Show nearby" : "Show saved", 12, T.Fg), 6, delegate { savedList = !savedList; redraw(); }); sv.Padding = new Thickness(8, 4, 8, 4); sv.Label = "Switch between nearby and saved networks";
             to.Children.Add(U.Split(U.Text(savedList ? "Saved networks" : info, 12, T.Fg2).M(4, 0, 0, 0), null, U.Row(sv, re)).M(0, 2, 4, 2));
-            if (a == null) { to.Children.Add(Wrap("No Wi-Fi adapter found. Check that Wi-Fi is on.", T.Fg2)); return; }
+            if (a == null) { to.Children.Add(Wrap(Wifi.Looked ? "No Wi-Fi adapter found. Check that Wi-Fi is on." : "Looking for adapters…", T.Fg2)); return; }
             if (savedList) { SavedRows(to, a, redraw); return; }
             if (near == null) return;
             foreach (NearNet n in near)
@@ -546,7 +550,7 @@ namespace MacBar
                     if (!armed) { armed = true; del.SetNormal(T.Red); ((TextBlock)del.Child).Foreground = T.White; Wifi.Say("Click the bin again to forget " + n + ". You'll need its password to join again."); return; }
                     await Wifi.Saved(a, n, "forget"); redraw();
                 });
-                Switch au = new Switch("Join " + n + " automatically", t.Item2, async delegate(bool v) { await Wifi.Saved(a, n, v ? "autoon" : "autooff"); });
+                Switch au = new Switch("Join " + n + " automatically", t.Item2, async delegate(bool v) { await Wifi.Saved(a, n, v ? "autoon" : "autooff"); redraw(); });
                 s.Children.Add(U.Split(null, U.Text(n, 13, T.Fg).M(4, 0, 6, 0), U.Row(top, key, del, au.M(6, 0, 0, 0))).M(0, 3, 6, 3));
             }
         }
@@ -573,7 +577,7 @@ namespace MacBar
                 }).M(3, 0, 3, 0));
                 to.Children.Add(U.Card(U.Col(U.Split(U.Text(a.Short, 13, T.Fg, true), null, U.Text(a.Main ? "Main" : "Backup", 12, T.Fg2)), U.Text(line, 12, T.Fg2), g, c), 11).M(0, 0, 4, 8));
             }
-            if (Wifi.All.Count == 0) { to.Children.Add(Wrap("Looking for adapters…", T.Fg2)); return; }
+            if (Wifi.All.Count == 0) { to.Children.Add(Wrap(Wifi.Looked ? "No Wi-Fi adapter found." : "Looking for adapters…", T.Fg2)); return; }
 
             StackPanel s = new StackPanel();
             s.Children.Add(U.Split(null, U.Text("Use both adapters at once", 13, T.Fg, true), new Switch("Use both adapters at once", Wifi.Sharing, async delegate(bool v) { await Wifi.Share(v); })));

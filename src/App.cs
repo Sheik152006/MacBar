@@ -21,10 +21,9 @@ namespace MacBar
         public static BarWindow Bar;
         public static IslandWindow IslandWin;
         public static DockWindow DockWin;
-        public static bool IsFullScreen;
+        public static bool IsFullScreen, Closing;
         static Dispatcher ui;
         static DispatcherTimer themeTimer;
-        
 
         [STAThread]
         static int Main(string[] args)
@@ -32,11 +31,17 @@ namespace MacBar
             if (args.Length == 2 && args[0] == "--guard") { Guard.Run(args[1]); return 0; }
             if (args.Length > 1 && args[0] == "--admin") return TuneHelper(args);
             if (args.Length > 1 && args[0] == "--wifi-admin") return WifiHelper(args);
-            bool first;
-            using (Mutex m = new Mutex(true, "MacBar.SingleInstance", out first))
+            bool mine;
+            using (Mutex m = new Mutex(true, "MacBar.SingleInstance", out mine))
             {
                 string cmd = args.Length == 2 && args[0] == "--open" ? args[1] : args.Length == 1 && args[0] == "--quit" ? "quit" : null;
-                if (!first) { Forward(cmd ?? "settings"); return 0; }
+                // The other copy may still be starting, or be about to end: hand the command over, or take its place.
+                for (int i = 0; !mine && i < 60; i++)
+                {
+                    if (Forward(cmd ?? "settings")) return 0;
+                    try { mine = m.WaitOne(100); } catch (AbandonedMutexException) { mine = true; }
+                }
+                if (!mine) return 1;
                 if (cmd == "quit") return 0;
                 Run(cmd);
             }
@@ -96,14 +101,15 @@ namespace MacBar
             else Bar.Open(Panels.Tab(c), false);
         }
 
-        static void Forward(string cmd)
+        /// <summary>True when the running copy accepted the command.</summary>
+        static bool Forward(string cmd)
         {
-            IntPtr h = N.FindWindow(null, WindowTitle);
-            if (h == IntPtr.Zero) return;
+            IntPtr h = N.FindWindow(null, WindowTitle), took;
+            if (h == IntPtr.Zero) return false;
             N.COPYDATA d = new N.COPYDATA();
             d.dwData = CopyId; d.cbData = cmd.Length * 2; d.lpData = Marshal.StringToHGlobalUni(cmd);
-            N.SendMessage(h, 0x4A, IntPtr.Zero, ref d);
-            Marshal.FreeHGlobal(d.lpData);
+            try { return N.SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 3000, out took) != IntPtr.Zero && took != IntPtr.Zero; }
+            finally { Marshal.FreeHGlobal(d.lpData); }
         }
 
         static void Apply()
@@ -159,11 +165,12 @@ namespace MacBar
             trim.Stop(); if (Pop.Id == null) trim.Start();
         }
 
-        public static void Quit() { Application.Current.Shutdown(); }
+        public static void Quit() { Closing = true; Application.Current.Shutdown(); }
 
         static bool cleaned;
         static void Cleanup()
         {
+            Closing = true;
             if (cleaned) return; cleaned = true;
             if (DockWin != null) DockWin.Undock();
             try { Taskbar.Restore(); } catch (Exception e) { Log(e); }

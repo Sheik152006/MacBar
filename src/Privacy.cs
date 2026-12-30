@@ -192,7 +192,7 @@ namespace MacBar
             Border b = new Border(); b.Background = T.Black; b.CornerRadius = new CornerRadius(10); b.Child = marks; marks.HorizontalAlignment = HorizontalAlignment.Center;
             Content = b; Place();
         }
-        public void Place() { marks.Sync(); Width = marks.Width + 16; Left = SystemParameters.PrimaryScreenWidth - Width - 10; }
+        public void Place() { marks.Sync(); Width = marks.Width + 16; Left = N.ScreenW - Width - 10; }
         protected override void OnSourceInitialized(EventArgs e) { base.OnSourceInitialized(e); N.SetWindowLong(H, -20, N.GetWindowLong(H, -20) | 0x20); }
     }
 

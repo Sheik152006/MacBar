@@ -92,7 +92,7 @@ namespace MacBar
                     FieldInfo f = typeof(Cfg).GetField(line.Substring(0, i).Trim(), BindingFlags.Public | BindingFlags.Static);
                     if (f == null) continue;
                     try { f.SetValue(null, Convert.ChangeType(line.Substring(i + 1).Trim(), f.FieldType, CultureInfo.InvariantCulture)); }
-                    catch (FormatException) { }   // a hand-edited bad value keeps its default
+                    catch (Exception) { }   // a hand-edited bad value keeps its default
                 }
                 BarHeight = Math.Max(24, Math.Min(44, BarHeight)); DockSize = Math.Max(28, Math.Min(64, DockSize));
             }
@@ -107,7 +107,10 @@ namespace MacBar
                 StringBuilder s = new StringBuilder();
                 foreach (FieldInfo f in Fields)
                     s.AppendLine(f.Name + "=" + Convert.ToString(f.GetValue(null), CultureInfo.InvariantCulture));
-                File.WriteAllText(FilePath, s.ToString());
+                // Written beside the old file and then swapped, so a power cut never leaves half a file.
+                string temp = FilePath + ".tmp"; File.WriteAllText(temp, s.ToString());
+                try { File.Replace(temp, FilePath, null); }
+                catch (IOException) { File.Copy(temp, FilePath, true); File.Delete(temp); }
             }
             catch (Exception e) { App.Log(e); }
         }
@@ -120,16 +123,23 @@ namespace MacBar
             get { return LowPower == "On" || (LowPower == "Auto" && Battery.Present && !Battery.Plugged); }
         }
 
-        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", ApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+        /// <summary>Task Manager and Windows Settings switch a start-up app off here and leave its Run entry in place.</summary>
+        static bool SwitchedOff
+        {
+            get { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(ApprovedKey)) { byte[] b = k == null ? null : k.GetValue("MacBar") as byte[]; return b != null && b.Length > 0 && (b[0] & 1) == 1; } }
+        }
 
         public static bool LaunchAtLogin
         {
-            get { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("MacBar") != null; }
+            get { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("MacBar") != null && !SwitchedOff; }
             set
             {
                 using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
                     if (value) k.SetValue("MacBar", "\"" + Assembly.GetExecutingAssembly().Location + "\"");
                     else k.DeleteValue("MacBar", false);
+                if (value && SwitchedOff) using (RegistryKey k = Registry.CurrentUser.OpenSubKey(ApprovedKey, true)) k.DeleteValue("MacBar", false);
             }
         }
 

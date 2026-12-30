@@ -89,12 +89,12 @@ namespace MacBar
                 });
                 return 0;
             }
-            public int OnDeviceStateChanged(string id, int s) { MicChanged(); return 0; }
-            public int OnDeviceAdded(string id) { MicChanged(); return 0; }
-            public int OnDeviceRemoved(string id) { MicChanged(); return 0; }
+            public int OnDeviceStateChanged(string id, int s) { MicChanged(); Outs(); return 0; }
+            public int OnDeviceAdded(string id) { MicChanged(); Outs(); return 0; }
+            public int OnDeviceRemoved(string id) { MicChanged(); Outs(); return 0; }
             public int OnDefaultDeviceChanged(int flow, int role, string id)
             {
-                if (flow == 0 && role == 1) App.Post(delegate { Attach(); Raise(false); });
+                if (flow == 0 && role == 1) { App.Post(delegate { Attach(); Raise(false); }); Outs(); }
                 return 0;
             }
             public int OnPropertyValueChanged(string id, PKEY k) { return 0; }
@@ -111,6 +111,10 @@ namespace MacBar
         public static bool Available { get { return vol != null; } }
         /// <summary>Argument is true when the change came from outside MacBar (keyboard keys, other apps).</summary>
         public static event Action<bool> Changed;
+
+        /// <summary>An output was plugged in, removed or chosen.</summary>
+        public static event Action OutputsChanged;
+        static void Outs() { App.Post(delegate { if (OutputsChanged != null) OutputsChanged(); }); }
 
         static void Raise(bool external) { if (Changed != null) Changed(external); }
 

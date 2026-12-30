@@ -44,7 +44,7 @@ namespace MacBar
         static DispatcherTimer debounce;
         static int version;
         static string artKey = "";
-        static TimeSpan pos;
+        static TimeSpan pos; static double rate = 1;
         static DateTimeOffset posAt;
 
         public static string Title = "", Artist = "", AppId = "";
@@ -61,7 +61,7 @@ namespace MacBar
             get
             {
                 TimeSpan p = pos;
-                if (Playing && posAt.Year > 2000) p += DateTimeOffset.Now - posAt;
+                if (Playing && posAt.Year > 2000) p += TimeSpan.FromTicks((long)((DateTimeOffset.Now - posAt).Ticks * rate));
                 return p < TimeSpan.Zero ? TimeSpan.Zero : p > Duration ? Duration : p;
             }
         }
@@ -171,6 +171,7 @@ namespace MacBar
                 CanSeek = c.IsPlaybackPositionEnabled; CanShuffle = c.IsShuffleEnabled; CanRepeat = c.IsRepeatEnabled;
                 CanNext = c.IsNextEnabled; CanPrev = c.IsPreviousEnabled;
                 Shuffle = info.IsShuffleActive == true;
+                rate = info.PlaybackRate ?? 1; if (!(rate > 0 && rate < 20)) rate = 1;
                 Repeat = info.AutoRepeatMode == null ? 0 : (int)info.AutoRepeatMode.Value;
                 ReadTimeline(s);
                 AppId = s.SourceAppUserModelId;
@@ -259,7 +260,7 @@ namespace MacBar
     static class Library
     {
         static Windows.Media.Playback.MediaPlayer player;
-        static int index = -1, loading;
+        static int index = -1, loading, failed;
         public static List<string> Files = new List<string>();
         public static string LoadedFolder;
         public static event Action Changed;
@@ -306,7 +307,12 @@ namespace MacBar
             Changed += once; Scan();
         }
 
-        public static async void Play(int i)
+        public static void Play(int i) { failed = 0; Start(i); }
+
+        /// <summary>A damaged or missing file is skipped, but a folder full of them is not tried for ever.</summary>
+        static void Skip() { if (++failed < Math.Min(Files.Count, 20)) Start(index + 1); }
+
+        static async void Start(int i)
         {
             if (Files.Count == 0) return;
             i = (i % Files.Count + Files.Count) % Files.Count;
@@ -334,12 +340,14 @@ namespace MacBar
                     player.CommandManager.PreviousBehavior.EnablingRule = Windows.Media.Playback.MediaCommandEnablingRule.Always;
                     player.CommandManager.NextReceived += delegate { App.Post(delegate { Play(index + 1); }); };
                     player.CommandManager.PreviousReceived += delegate { App.Post(delegate { Play(index - 1); }); };
-                    player.MediaEnded += delegate { App.Post(delegate { Play(index + 1); }); };
+                    player.MediaEnded += delegate { App.Post(delegate { Start(index + 1); }); };
+                    player.MediaOpened += delegate { App.Post(delegate { failed = 0; }); };
+                    player.MediaFailed += delegate { App.Post(Skip); };
                 }
                 player.Source = item;
                 player.Play();
             }
-            catch (Exception e) { App.Log(e); }
+            catch (Exception e) { App.Log(e); if (v == loading) Skip(); }
         }
 
         public static void Dispose() { if (player != null) { player.Dispose(); player = null; } }
@@ -582,7 +590,7 @@ namespace MacBar
         public static bool Running { get { return t != null && t.IsEnabled; } }
         public static event Action Changed;
         public static event Action Done;
-        public static TimeSpan Left { get { TimeSpan l = end - DateTime.Now; return l < TimeSpan.Zero ? TimeSpan.Zero : l; } }
+        public static TimeSpan Left { get { TimeSpan l = end - DateTime.UtcNow; return l < TimeSpan.Zero ? TimeSpan.Zero : l; } }
         public static string Text
         {
             get
@@ -593,7 +601,7 @@ namespace MacBar
         }
         public static void Start(int minutes)
         {
-            end = DateTime.Now.AddMinutes(minutes);
+            end = DateTime.UtcNow.AddMinutes(minutes);
             if (t == null)
             {
                 t = new DispatcherTimer(); t.Interval = TimeSpan.FromSeconds(1);

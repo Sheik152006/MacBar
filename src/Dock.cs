@@ -165,7 +165,7 @@ namespace MacBar
         readonly Dictionary<string, BitmapSource> icons = new Dictionary<string, BitmapSource>();
         readonly Dictionary<IntPtr, string[]> known = new Dictionary<IntPtr, string[]>();   // window → app id, path
         List<DockItem> items = new List<DockItem>(), kept = new List<DockItem>();
-        N.WinEventProc cloakProc; IntPtr cloakHook; int shellMsg; bool docked, away, built;
+        N.WinEventProc cloakProc; IntPtr cloakHook; int shellMsg; bool docked, away, built, loaded;
         double mag, slide, mouseX = -1; bool inside, ticking; DockItem hot;
         DockItem press, drag; Point pressAt;
         TimeSpan last;
@@ -208,10 +208,10 @@ namespace MacBar
             if (!Cfg.Dock) { if (docked) Undock(); if (H != IntPtr.Zero) Hide(); return; }
             bar.Background = tip.Background = new SolidColorBrush(T.DockTint); bar.CornerRadius = new CornerRadius(BarH * 0.3); tip.CornerRadius = new CornerRadius(8);
             bar.BorderBrush = tip.BorderBrush = T.Dark ? T.B(255, 62, 62, 68) : T.B(255, 206, 206, 212); bar.BorderThickness = tip.BorderThickness = new Thickness(1); tipText.Foreground = T.Fg;
-            Height = BarH + Gap + S * (Big - 1) + Label_; Top = SystemParameters.PrimaryScreenHeight - Height;
+            Height = BarH + Gap + S * (Big - 1) + Label_; Top = N.ScreenH - Height;
             edge.Visibility = Cfg.DockHide == "Never" ? Visibility.Collapsed : Visibility.Visible; Canvas.SetTop(edge, Height - 1);
             if (WantAway) { away = true; slide = 1; }
-            if (kept.Count == 0) LoadKept();
+            if (!loaded) { loaded = true; LoadKept(); }
             built = false;
             if (!IsVisible) Show();
             Redock(); Update();
@@ -224,14 +224,14 @@ namespace MacBar
             {
                 // Floats over windows and takes no screen space. Only a Dock that never hides reserves its strip.
                 Undock();
-                Top = (Cfg.ReplaceTaskbar ? SystemParameters.PrimaryScreenHeight : SystemParameters.WorkArea.Bottom) - Height;
+                Top = (Cfg.ReplaceTaskbar ? N.ScreenH : N.WorkBottom) - Height;
                 N.SetWindowPos(H, N.TOPMOST, 0, 0, 0, 0, N.SWP_NOMOVE | N.SWP_NOSIZE | N.SWP_NOACTIVATE);
                 return;
             }
             N.APPBARDATA d = Abd();
             N.SHAppBarMessage(0, ref d); docked = true;
-            double s = Scale; int h = (int)Math.Round(SystemParameters.PrimaryScreenHeight * s);
-            d.rc.L = 0; d.rc.R = (int)Math.Round(SystemParameters.PrimaryScreenWidth * s); d.rc.B = h; d.rc.T = h - (int)Math.Round(Reserve * s);
+            double s = Scale; int h = N.GetSystemMetrics(1);
+            d.rc.L = 0; d.rc.R = N.GetSystemMetrics(0); d.rc.B = h; d.rc.T = h - (int)Math.Round(Reserve * s);
             N.SHAppBarMessage(2, ref d); bottom = d.rc.B; d.rc.T = d.rc.B - (int)Math.Round(Reserve * s); N.SHAppBarMessage(3, ref d);
             Top = bottom / s - Height;   // above the Windows taskbar when that is kept
             N.SetWindowPos(H, N.TOPMOST, 0, 0, 0, 0, N.SWP_NOMOVE | N.SWP_NOSIZE | N.SWP_NOACTIVATE);
@@ -244,8 +244,8 @@ namespace MacBar
         void Moved()
         {
             if (!docked || Taskbar.Peeking) return;
-            double s = Scale; int h = (int)Math.Round(SystemParameters.PrimaryScreenHeight * s);
-            N.APPBARDATA d = Abd(); d.rc.R = (int)Math.Round(SystemParameters.PrimaryScreenWidth * s); d.rc.B = h; d.rc.T = h - (int)Math.Round(Reserve * s);
+            double s = Scale; int h = N.GetSystemMetrics(1);
+            N.APPBARDATA d = Abd(); d.rc.R = N.GetSystemMetrics(0); d.rc.B = h; d.rc.T = h - (int)Math.Round(Reserve * s);
             N.SHAppBarMessage(2, ref d); if (d.rc.B != bottom) Redock();
         }
 
@@ -305,7 +305,7 @@ namespace MacBar
                 int code = w.ToInt32();
                 if (code == 0x8006) { foreach (DockItem i in items) if (i.Wins.Contains(l) && !i.Active) { i.Attention = true; Bounce(i); Marks(i); } }
                 else if (code == 2) { known.Remove(l); Refresh(); }
-                else if (code == 1 || code == 4 || code == 0x8004 || code == 13) Refresh();
+                else if (code == 1 || code == 4 || code == 0x8004 || code == 13) { known.Remove(l); Refresh(); }   // an app may name itself only after its window opens
             }
             else if (msg == WM_APPBAR && w.ToInt32() == 1) Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Moved));
             else if (msg == 0x7E || msg == 0x2E0) Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Apply));
@@ -322,7 +322,7 @@ namespace MacBar
                 foreach (string e in Cfg.DockApps.Split('|'))
                 {
                     string[] f = e.Split('<'); if (f.Length < 4) continue;
-                    DockItem i = new DockItem(); i.Id = f[0]; i.Name = f[1]; i.Target = f[2]; i.Args = f[3]; i.Kept = true; kept.Add(i);
+                    DockItem i = new DockItem(); i.Id = f[0]; i.Name = f[1]; i.Target = f[2]; i.Args = f[3].Replace('\u0001', '|').Replace('\u0002', '<'); i.Kept = true; kept.Add(i);
                 }
                 return;
             }
@@ -336,12 +336,13 @@ namespace MacBar
                         if (i.Name == "File Explorer" || i.Id == "Microsoft.Windows.Explorer") { i.Name = "File Explorer"; i.Id = "Microsoft.Windows.Explorer"; i.Target = Explorer; i.Args = ""; kept.Insert(0, i); }
                         else if (i.Target.Length > 0 || i.Id.Length > 0) kept.Add(i);
                     }
-                    catch (COMException e) { App.Log(e); }
+                    catch (Exception e) { App.Log(e); }   // a damaged shortcut: leave it out
             if (!kept.Any(i => i.Id == "Microsoft.Windows.Explorer")) { DockItem i = new DockItem(); i.Name = "File Explorer"; i.Id = "Microsoft.Windows.Explorer"; i.Target = Explorer; i.Kept = true; kept.Insert(0, i); }
             SaveKept();
         }
         static string Explorer { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"); } }
-        void SaveKept() { Cfg.DockApps = string.Join("|", kept.Select(i => i.Id + "<" + i.Name + "<" + i.Target + "<" + i.Args)); Cfg.Save(); }
+        /// <summary>"-" means the user removed every app, as opposed to a first run.</summary>
+        void SaveKept() { Cfg.DockApps = kept.Count == 0 ? "-" : string.Join("|", kept.Select(i => i.Id + "<" + i.Name + "<" + i.Target + "<" + i.Args.Replace('|', '\u0001').Replace('<', '\u0002'))); Cfg.Save(); }
 
         static bool IsAppWindow(IntPtr h)
         {
@@ -417,22 +418,22 @@ namespace MacBar
                 i.Width = i.Kind == "sep" ? 13 : Slot;
                 if (i.View == null) Create(i);
                 i.Img = i.Face as Image;
-                if (i.Img != null) { i.Img.Width = i.Img.Height = S; Load(i); } else if (i.Face != null && i.Kind == "start") { i.Face.Width = i.Face.Height = S; }
+                if (i.Img != null) { i.Img.Width = i.Img.Height = S; Load(i); } else if (i.Kind == "start") i.Face.Width = i.Face.Height = S; else if (i.Kind == "sep") { i.Face.Height = S * 0.8; ((Border)i.Face).Background = T.Line; }
                 i.View.Width = i.Width; i.View.Height = BarH; i.View.Label = i.Name;
                 if (i.Face != null) root.Children.Add(i.Face); if (i.Dot != null) root.Children.Add(i.Dot);
                 root.Children.Add(i.View);
             }
             root.Children.Add(tip); root.Children.Add(edge);
             // No wider than the grown Dock and its labels need: every hover frame redraws this window.
-            double need = Math.Min(SystemParameters.PrimaryScreenWidth, Math.Ceiling(items.Sum(i => i.Width) + 14 + S * (Big - 1) * 5 + 120));
-            if (need != Width) { Width = need; Left = Math.Round((SystemParameters.PrimaryScreenWidth - need) / 2); }
+            double screen = N.ScreenW, need = Math.Min(screen, Math.Ceiling(items.Sum(i => i.Width) + 14 + S * (Big - 1) * 5 + 120));
+            Width = need; Left = Math.Round((screen - need) / 2);
             edge.Width = need;
             Place();
         }
 
         void Create(DockItem i)
         {
-            if (i.Kind == "sep") { Border b = new Border(); b.Width = 1; b.Height = S * 0.8; b.Background = T.Line; i.Face = b; }
+            if (i.Kind == "sep") { Border b = new Border(); b.Width = 1; i.Face = b; }
             else if (i.Kind == "start") i.Face = new StartIcon();
             else
             {
@@ -460,22 +461,24 @@ namespace MacBar
                 PngBitmapEncoder p = new PngBitmapEncoder(); p.Frames.Add(BitmapFrame.Create(b));
                 using (FileStream f = File.Create(file)) p.Save(f);
             }
-            catch (IOException e) { App.Log(e); }
+            catch (Exception e) { App.Log(e); }   // no room or no access: works without the cache
             return b;
         }
         /// <summary>Changes when an app is updated, so its new icon is picked up.</summary>
         static string Stamp(string exe) { return exe.Length > 0 && File.Exists(exe) ? File.GetLastWriteTimeUtc(exe).Ticks.ToString() : ""; }
         static uint Hash(string s) { uint h = 2166136261; foreach (char c in s.ToLowerInvariant()) h = unchecked((h ^ c) * 16777619); return h; }
 
+        int IconPx { get { return (int)Math.Round(S * Big * Scale); } }
+
         async void Load(DockItem i)
         {
-            string key = i.Parsing; BitmapSource b;
-            if (i.Kind != "bin" && icons.TryGetValue(key, out b)) { i.Img.Source = b; return; }
-            int px = (int)Math.Round(S * Big * Scale); Image img = i.Img; string exe = i.Target;
+            string key = i.Parsing; BitmapSource b; int px = IconPx;
+            if (i.Kind != "bin" && icons.TryGetValue(key + px, out b)) { i.Img.Source = b; return; }
+            Image img = i.Img; string exe = i.Target;
             string id = i.Id, file = Path.Combine(Data.Dir, "icons", string.Format("{0:x8}-{1}.png", Hash(key + id + Stamp(exe)), px)); bool bin = i.Kind == "bin";
             b = await Task.Run(delegate { return Fetch(key, exe, id, px, file, bin); });
             if (b == null) return;
-            icons[key] = b; img.Source = b;
+            icons[key + px] = b; if (px == IconPx) img.Source = b;
         }
 
         void Marks(DockItem i)

@@ -13,23 +13,32 @@ namespace MacBar
     static class Tune
     {
         public static LoadSample Load; public static List<CleanItem> Items; public static List<StartupRow> Start; public static List<HealthRow> Health; public static List<AppRow> Apps;
-        public static string Status = ""; public static bool Cleaning, Measuring;
+        public static string Status = ""; public static bool Cleaning; public static volatile bool Measuring;
         public static event Action Changed;
         static LoadMonitor mon; static bool sampling;
         static readonly DispatcherTimer poll = new DispatcherTimer(DispatcherPriority.Background);
 
-        static Tune() { poll.Interval = TimeSpan.FromSeconds(3); poll.Tick += delegate { Sample(); }; }
+        static readonly DispatcherTimer held = new DispatcherTimer(DispatcherPriority.Background);
+
+        static Tune()
+        {
+            poll.Interval = TimeSpan.FromSeconds(3); poll.Tick += delegate { Sample(); };
+            held.Interval = TimeSpan.FromSeconds(6); held.Tick += delegate { Status = ""; Watch(true); };
+        }
+
+        /// <summary>Keeps the list still for a few seconds while a second click is awaited.</summary>
+        public static void Hold(string ask) { poll.Stop(); held.Stop(); held.Start(); Say(ask); }
 
         static void Raise() { if (Changed != null) Changed(); }
         public static void Say(string s) { Status = s; Raise(); }
 
         /// <summary>Processes are sampled only while the Load tab is on screen.</summary>
-        public static void Watch(bool on) { if (on == poll.IsEnabled) return; if (on) { poll.Start(); Sample(); } else poll.Stop(); }
+        public static void Watch(bool on) { held.Stop(); if (on == poll.IsEnabled) return; if (on) { poll.Start(); Sample(); } else poll.Stop(); }
 
         static async void Sample()
         {
             if (sampling) return; sampling = true;
-            try { if (mon == null) { mon = new LoadMonitor(); await Task.Run(() => mon.Read()); await Task.Delay(700); } Load = await Task.Run(() => mon.Read()); }
+            try { if (mon == null) { mon = new LoadMonitor(); await Task.Run(() => mon.Read()); await Task.Delay(700); } LoadSample s = await Task.Run(() => mon.Read()); if (held.IsEnabled) return; Load = s; }
             catch (Exception e) { App.Log(e); }
             finally { sampling = false; }
             Raise();
@@ -38,15 +47,19 @@ namespace MacBar
         static async void Fetch<X>(Func<X> read, Action<X> put)
         {
             try { put(await Task.Run(read)); } catch (Exception e) { App.Log(e); Status = e.Message; }
-            Measuring = false;
             Raise();
         }
 
         public static void Measure()
         {
             if (Measuring || Cleaning) return; Measuring = true;
-            HashSet<string> ticks = Items == null ? null : new HashSet<string>(Items.Where(i => i.Tick).Select(i => i.Id));
-            Fetch(delegate { List<CleanItem> l = Cleaner.Items(); foreach (CleanItem c in l) { Cleaner.Measure(c); if (ticks != null) c.Tick = ticks.Contains(c.Id); } return l; }, delegate(List<CleanItem> l) { Items = l; });
+            Fetch(delegate { try { List<CleanItem> l = Cleaner.Items(); foreach (CleanItem c in l) Cleaner.Measure(c); return l; } finally { Measuring = false; } },
+                delegate(List<CleanItem> l)
+                {
+                    if (Cleaning) return;   // started meanwhile; it measures again when done
+                    if (Items != null) foreach (CleanItem c in l) c.Tick = Items.Any(i => i.Id == c.Id && i.Tick);   // ticks changed while measuring count too
+                    Items = l;
+                });
         }
 
         public static void ReadStartup() { Fetch(Startup.List, delegate(List<StartupRow> l) { Start = l; }); }
@@ -146,7 +159,7 @@ namespace MacBar
                     Btn b = null; bool armed = false;
                     b = Mini("\uE711", "Close " + r.Name, delegate
                     {
-                        if (!armed) { armed = true; b.SetNormal(T.Red); ((TextBlock)b.Child).Foreground = T.White; Tune.Watch(false); Tune.Say("Click the cross again to close " + r.Name + ". Unsaved work in it may be lost."); return; }
+                        if (!armed) { armed = true; b.SetNormal(T.Red); ((TextBlock)b.Child).Foreground = T.White; Tune.Hold("Click the cross again to close " + r.Name + ". Unsaved work in it may be lost."); return; }
                         Tune.Watch(true); Tune.Do("Closing " + r.Name + "…", () => Fixes.EndProcesses(r));
                     });
                     end = b;
@@ -187,8 +200,9 @@ namespace MacBar
                 paint();
                 TextBlock note = U.Text(i.Note, 11, T.Fg2); note.TextWrapping = TextWrapping.Wrap;
                 TextBlock size = U.Text(i.SizeText, 12.5, T.Fg); size.ToolTip = i.FilesText; size.VerticalAlignment = VerticalAlignment.Top;
-                Btn b = new Btn(U.Split(box, U.Col(U.Text(i.Name, 12.5, T.Fg), note).M(10, 0, 8, 0), size), 8, delegate { i.Tick = !i.Tick; paint(); total(); });
-                b.Padding = new Thickness(6, 5, 6, 5); b.Margin = new Thickness(0, 0, 4, 0); b.Label = i.Name + ", " + i.SizeText + (i.Tick ? ", chosen" : "");
+                Btn b = null; Action name = delegate { b.Label = i.Name + ", " + i.SizeText + (i.Tick ? ", chosen" : ""); };
+                b = new Btn(U.Split(box, U.Col(U.Text(i.Name, 12.5, T.Fg), note).M(10, 0, 8, 0), size), 8, delegate { i.Tick = !i.Tick; paint(); name(); total(); });
+                b.Padding = new Thickness(6, 5, 6, 5); b.Margin = new Thickness(0, 0, 4, 0); name();
                 to.Children.Add(b);
             }
             total(); to.Children.Add(foot);
@@ -221,7 +235,13 @@ namespace MacBar
                 AppRow r = x; FrameworkElement del = null;
                 if (r.CanUninstall)
                 {
-                    Btn b = Confirm("Uninstall", delegate { Pop.Dismiss(); try { PcTuneUp.Apps.StartUninstall(r); } catch (Exception e) { App.Log(e); } Tune.Apps = null; });
+                    Btn b = Confirm("Uninstall", delegate
+                    {
+                        try { PcTuneUp.Apps.StartUninstall(r); Pop.Dismiss(); }
+                        catch (System.ComponentModel.Win32Exception e) { Tune.Say(e.NativeErrorCode == 1223 ? "Nothing changed: permission was not given." : e.Message); }
+                        catch (Exception e) { Tune.Say(e.Message); }
+                        Tune.Apps = null;
+                    });
                     b.Height = 26; b.Padding = new Thickness(9, 0, 9, 0); b.Label = "Uninstall " + r.Name; del = b;
                 }
                 to.Children.Add(U.Split(null, U.Col(U.Text(r.Name, 12.5, T.Fg), U.Text(r.SizeText + "  ·  last used " + (r.LastUsed.HasValue ? r.UsedText : "unknown"), 11, T.Fg2)).M(4, 0, 8, 0), del).M(0, 3, 6, 3));

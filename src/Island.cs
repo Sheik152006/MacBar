@@ -175,17 +175,18 @@ namespace MacBar
 
         void Want(bool o, int ms) { wantOpen = o; hover.Stop(); hover.Interval = TimeSpan.FromMilliseconds(ms); hover.Start(); }
 
-        public void Toggle() { Pop.Dismiss(); Want(!open, 1); }
+        public void Toggle() { Pop.Dismiss(); if (IsVisible) Want(!open, 1); }
 
         public void Place()
         {
-            Left = (SystemParameters.PrimaryScreenWidth - W) / 2; Top = 0;
+            Left = (N.ScreenW - W) / 2; Top = 0;
             if (H != IntPtr.Zero) N.SetWindowPos(H, N.TOPMOST, 0, 0, 0, 0, N.SWP_NOMOVE | N.SWP_NOSIZE | N.SWP_NOACTIVATE);
         }
 
         public void Apply()
         {
             pill.Margin = new Thickness(0, 3, 0, 0);
+            if (Cfg.Island && App.IsFullScreen) return;   // comes back with the bar
             if (Cfg.Island) { if (!IsVisible) Show(); Place(); mode = ""; Update(); }
             else { if (detach != null) { detach(); detach = null; } refresh = null; host.Children.Clear(); mode = ""; Hide(); }
         }

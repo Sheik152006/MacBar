@@ -1,9 +1,10 @@
 # Built by build.cmd
 MacBar.exe
+dist/
 *.pdb
 
 # Personal: settings, kept apps, icons, speed history, state
-MacBar.ini
+MacBar.ini*
 data/
 
 # Written while running

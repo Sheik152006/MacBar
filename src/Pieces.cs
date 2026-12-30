@@ -21,7 +21,7 @@ namespace MacBar
         }
 
         /// <summary>The tallest a scrolling area may be on this screen.</summary>
-        static double Room(double want) { return Math.Min(want, SystemParameters.PrimaryScreenHeight - Cfg.BarHeight - (App.DockWin != null && App.DockWin.IsVisible ? App.DockWin.Space : 0) - 150); }
+        static double Room(double want) { return Math.Min(want, N.ScreenH - Cfg.BarHeight - (App.DockWin != null && App.DockWin.IsVisible ? App.DockWin.Space : 0) - 150); }
 
         static FrameworkElement Top(string title, UIElement right)
         {

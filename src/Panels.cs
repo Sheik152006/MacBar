@@ -158,7 +158,7 @@ namespace MacBar
                     list.Children.Add(b);
                 }
             };
-            fill();
+            fill(); Audio.OutputsChanged += fill; Pop.OnClose(delegate { Audio.OutputsChanged -= fill; });
             p.Children.Add(U.Line());
             p.Children.Add(Link("Volume Mixer…", "ms-settings:apps-volume"));
             p.Children.Add(Link("Sound Settings…", "ms-settings:sound"));

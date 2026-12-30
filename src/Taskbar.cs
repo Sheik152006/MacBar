@@ -32,7 +32,7 @@ namespace MacBar
 
         public static void Apply()
         {
-            if (Cfg.ReplaceTaskbar) Hide(); else if (hidden) Restore();
+            try { if (Cfg.ReplaceTaskbar) Hide(); else if (hidden) Restore(); } catch (Exception e) { App.Log(e); }
         }
 
         /// <summary>Safe to repeat. Also called when Explorer restarts with a fresh taskbar.</summary>
@@ -41,17 +41,28 @@ namespace MacBar
             IntPtr tray = N.FindWindow("Shell_TrayWnd", null);
             if (tray == IntPtr.Zero) return;
             N.APPBARDATA d = Abd(tray);
-            if (!hidden && !File.Exists(StateFile)) File.WriteAllText(StateFile, N.SHAppBarMessage(4, ref d).ToInt64().ToString());
+            if (!hidden && !File.Exists(StateFile)) File.WriteAllText(StateFile, Found(ref d).ToString());
             hidden = true;
             Guard.Ensure();
             d.lParam = new IntPtr(1);
             N.SHAppBarMessage(10, ref d);
-            foreach (IntPtr h in Windows()) N.ShowWindow(h, 0);
+            if (peek == null) foreach (IntPtr h in Windows()) N.ShowWindow(h, 0);
             // Explorer shows its taskbar again now and then. This hears only "window shown" from Explorer's own process.
             if (hook != IntPtr.Zero) N.UnhookWinEvent(hook);
             uint pid; N.GetWindowThreadProcessId(tray, out pid);
             proc = OnShow;
             hook = N.SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, proc, pid, 0, 0);
+        }
+
+        /// <summary>
+        /// The taskbar's state before MacBar. Auto-hide may be left over from a copy of MacBar that ended badly, so it counts
+        /// only when Windows has it stored as the user's own choice.
+        /// </summary>
+        static long Found(ref N.APPBARDATA d)
+        {
+            long now = N.SHAppBarMessage(4, ref d).ToInt64();
+            byte[] b = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3", "Settings", null) as byte[];
+            return b != null && b.Length > 8 && (b[8] & 1) == 0 ? now & ~1L : now;
         }
 
         static void OnShow(IntPtr hk, uint ev, IntPtr hwnd, int obj, int child, uint th, uint time)

@@ -187,7 +187,7 @@ namespace MacBar
     {
         public static readonly DependencyProperty PProperty = DependencyProperty.Register("P", typeof(double), typeof(Switch),
             new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender));
-        bool on;
+        bool on, down;
         readonly Action<bool> change;
         public Switch(string label, bool value, Action<bool> changed)
         {
@@ -203,7 +203,9 @@ namespace MacBar
             BeginAnimation(PProperty, new DoubleAnimation(on ? 1 : 0, T.Ms(160)));
             change(on);
         }
-        protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e) { e.Handled = true; Flip(); }
+        protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e) { e.Handled = true; down = true; }
+        protected override void OnMouseLeave(MouseEventArgs e) { base.OnMouseLeave(e); down = false; }
+        protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e) { e.Handled = true; if (down) { down = false; Flip(); } }
         protected override void OnKeyDown(KeyEventArgs e) { if (e.Key == Key.Space || e.Key == Key.Enter) { e.Handled = true; Flip(); } }
         protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e) { InvalidateVisual(); }
         protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e) { InvalidateVisual(); }
@@ -364,19 +366,23 @@ namespace MacBar
             Dismiss();
             Pop p = new Pop(); p.id = id;
             FrameworkElement c = build();
-            Border pad = new Border(); pad.Padding = new Thickness(id.StartsWith("menu") || id.StartsWith("dock") ? 5 : 12); pad.Child = c;
+            Border pad = new Border(); pad.Padding = new Thickness(id.StartsWith("menu") || id.StartsWith("dock") ? 5 : 12); 
+            Window host = Window.GetWindow(anchor); bool above = host != App.Bar;
+            ScrollViewer sv = U.Scroll(c, 0); pad.Child = sv;   // scrolls only when the screen is too low for the whole panel
+            sv.MaxHeight = Math.Max(120, (above ? App.DockWin.BarTop - Cfg.BarHeight : N.ScreenH - Cfg.BarHeight) - 16 - 2 * pad.Padding.Top);
             pad.RenderTransformOrigin = new Point(0.5, 0);
             p.Content = pad;
             p.SizeToContent = SizeToContent.WidthAndHeight;
             pad.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            Window host = Window.GetWindow(anchor); bool above = host != App.Bar;
             Point a = anchor.TranslatePoint(new Point(0, 0), host); a.X += host.Left; a.Y += host.Top;
-            double w = pad.DesiredSize.Width, sw = SystemParameters.PrimaryScreenWidth;
+            double w = pad.DesiredSize.Width, sw = N.ScreenW;
             double x = above ? a.X + anchor.ActualWidth / 2 - w / 2 : alignRight ? a.X + anchor.ActualWidth - w : a.X;
             p.Left = Math.Max(8, Math.Min(sw - w - 8, x));
             p.Top = above ? App.DockWin.BarTop - pad.DesiredSize.Height - 8 : Cfg.BarHeight + 6;
             cur = p;
+            double sc = N.ScreenScale; int px = (int)Math.Round(p.Left * sc), py = (int)Math.Round(p.Top * sc);
             p.Show();
+            N.SetWindowPos(p.H, IntPtr.Zero, px, py, 0, 0, N.SWP_NOSIZE | N.SWP_NOZORDER | N.SWP_NOACTIVATE);   // exact, also after the display scale was changed
             if (Cfg.Animations)
             {
                 TranslateTransform t = new TranslateTransform(); pad.RenderTransform = t;

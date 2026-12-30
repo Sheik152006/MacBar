@@ -13,7 +13,7 @@ namespace DisplayTuner
     public class PatternView : FrameworkElement
     {
         Pattern kind;
-        public Pattern Kind { get { return kind; } set { kind = value; cache = null; InvalidateVisual(); } }
+        public Pattern Kind { get { return kind; } set { kind = value; cache = null; RenderOptions.SetBitmapScalingMode(this, value == Pattern.Photo ? BitmapScalingMode.HighQuality : BitmapScalingMode.NearestNeighbor); InvalidateVisual(); } }
         public BitmapSource Photo;
         BitmapSource cache;
 
@@ -49,7 +49,6 @@ namespace DisplayTuner
                     dc.DrawRectangle(Brushes.Black, null, all);
                     if (Photo != null)
                     {
-                        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
                         double s = Math.Min(w / Photo.PixelWidth, h / Photo.PixelHeight);
                         double iw = Photo.PixelWidth * s, ih = Photo.PixelHeight * s;
                         dc.DrawImage(Photo, new Rect((w - iw) / 2, (h - ih) / 2, iw, ih));

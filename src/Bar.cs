@@ -69,7 +69,7 @@ namespace MacBar
         public BarWindow()
         {
             Title = App.WindowTitle;
-            Left = 0; Top = 0; Width = SystemParameters.PrimaryScreenWidth; Height = Cfg.BarHeight;
+            Left = 0; Top = 0; Width = N.ScreenW; Height = Cfg.BarHeight;
             Build();
             clock.Tick += delegate { Tick(); };
             stats.Tick += delegate { UpdateStats(); };
@@ -214,7 +214,7 @@ namespace MacBar
 
         IEnumerable<MI> AppMenu()
         {
-            IntPtr t = Target; string n = appName.Text, path = targetPath; bool no = t == IntPtr.Zero;
+            IntPtr t = Target; string n = appName.Text, path = targetPath; bool no = !N.IsWindow(t);
             return new[] {
                 new MI("New Window", delegate { N.Run(path); }).Disabled(no || path.Length == 0),
                 new MI("Show in File Explorer", delegate { N.Run("explorer.exe", "/select,\"" + path + "\""); }).Disabled(path.Length == 0), MI.Line,
@@ -270,7 +270,7 @@ namespace MacBar
                 new MI("Center", delegate { N.Center(t); }).Disabled(no), MI.Line,
                 new MI("Left Half", delegate { N.Tile(t, 0, 0, .5, 1); }).Disabled(no), new MI("Right Half", delegate { N.Tile(t, .5, 0, .5, 1); }).Disabled(no),
                 new MI("Top Half", delegate { N.Tile(t, 0, 0, 1, .5); }).Disabled(no), new MI("Bottom Half", delegate { N.Tile(t, 0, .5, 1, .5); }).Disabled(no), MI.Line,
-                new MI("Keep on Top", delegate { N.SetWindowPos(t, top ? N.NOTOPMOST : N.TOPMOST, 0, 0, 0, 0, N.SWP_NOMOVE | N.SWP_NOSIZE | N.SWP_NOACTIVATE); }).Checked(top).Disabled(no), MI.Line,
+                new MI("Keep on Top", delegate { N.SetWindowPos(t, top ? N.NOTOPMOST : N.TOPMOST, 0, 0, 0, 0, N.SWP_NOMOVE | N.SWP_NOSIZE | N.SWP_NOACTIVATE | N.SWP_ASYNC); }).Checked(top).Disabled(no), MI.Line,
                 new MI("Mission Control", "Win Tab", Send(WIN, 9)), new MI("Show Desktop", "Win D", Send(WIN, 'D')) };
         }
 
@@ -365,7 +365,7 @@ namespace MacBar
         void Place()
         {
             double s = Scale;
-            int w = (int)Math.Round(SystemParameters.PrimaryScreenWidth * s), h = (int)Math.Round(Cfg.BarHeight * s);
+            int w = N.GetSystemMetrics(0), h = (int)Math.Round(Cfg.BarHeight * s);
             N.APPBARDATA d = Abd();
             d.rc.R = w; d.rc.B = h;
             N.SHAppBarMessage(2, ref d);
@@ -421,14 +421,15 @@ namespace MacBar
                     handled = true; break;
                 case 0x7E:   // display change
                 case 0x2E0:  // DPI change
-                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Place)); break;
-                case 0x218: Battery.Refresh(); break;
+                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate { Pop.Dismiss(); Place(); if (App.DockWin != null) App.DockWin.Apply(); Privacy.Float(); })); break;
+                case 0x218: Battery.Refresh(); Tick(); break;   // charger, sleep and wake
+                case 0x1E: TimeZoneInfo.ClearCachedData(); System.Globalization.CultureInfo.CurrentCulture.ClearCachedData(); Tick(); break;   // clock or time zone changed
                 case 0x1A:
                     if (l != IntPtr.Zero && Marshal.PtrToStringUni(l) == "ImmersiveColorSet") App.QueueTheme();
                     break;
                 case 0x4A:
                     N.COPYDATA c = (N.COPYDATA)Marshal.PtrToStructure(l, typeof(N.COPYDATA));
-                    if (c.dwData == App.CopyId && c.cbData > 0 && c.cbData < 256)
+                    if (c.dwData == App.CopyId && c.cbData > 0 && c.cbData < 256 && !App.Closing)
                     {
                         string cmd = Marshal.PtrToStringUni(c.lpData, c.cbData / 2);
                         Dispatcher.BeginInvoke(new Action(delegate { App.Command(cmd); }));
