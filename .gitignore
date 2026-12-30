@@ -1,0 +1,11 @@
+# Built by build.cmd
+MacBar.exe
+*.pdb
+
+# Personal: settings, kept apps, icons, speed history, state
+MacBar.ini
+data/
+
+# Written while running
+MacBar.profile
+MacBar.log
